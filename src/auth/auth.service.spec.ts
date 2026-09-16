@@ -4,11 +4,20 @@ import { PrismaService } from '../prisma/prisma.service';
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
 import { MailService } from '../mail/mail.service';
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  NotFoundException,
+  UnauthorizedException,
+} from '@nestjs/common';
+import * as bcrypt from 'bcrypt';
 
 describe('AuthService', () => {
   let service: AuthService;
   let prismaService: any;
   let jwtService: any;
+  let mailService: any;
 
   beforeEach(async () => {
     prismaService = {
@@ -21,6 +30,10 @@ describe('AuthService', () => {
 
     jwtService = {
       sign: jest.fn().mockReturnValue('mock_jwt_token'),
+    };
+
+    mailService = {
+      sendVerificationCode: jest.fn().mockResolvedValue(true),
     };
 
     const module: TestingModule = await Test.createTestingModule({
@@ -39,9 +52,7 @@ describe('AuthService', () => {
         },
         {
           provide: MailService,
-          useValue: {
-            sendVerificationCode: jest.fn().mockResolvedValue(true),
-          },
+          useValue: mailService,
         },
       ],
     }).compile();
@@ -61,6 +72,275 @@ describe('AuthService', () => {
 
     it('should return false for non-admin email', () => {
       expect(service.checkIsAdmin('user@example.com')).toBe(false);
+    });
+  });
+
+  describe('register', () => {
+    it('should register a new user and send verification email', async () => {
+      prismaService.user.findUnique.mockResolvedValue(null);
+      prismaService.user.create.mockResolvedValue({
+        id: 'user-1',
+        email: 'new@example.com',
+        name: 'New User',
+      });
+
+      const result = await service.register({
+        email: 'new@example.com',
+        password: 'Password123!',
+        name: 'New User',
+      });
+
+      expect(result.requiresVerification).toBe(true);
+      expect(result.email).toBe('new@example.com');
+      expect(prismaService.user.create).toHaveBeenCalled();
+      expect(mailService.sendVerificationCode).toHaveBeenCalledWith(
+        'new@example.com',
+        expect.any(String),
+        'New User',
+      );
+    });
+
+    it('should throw ConflictException if user already exists and verified', async () => {
+      prismaService.user.findUnique.mockResolvedValue({
+        id: 'user-2',
+        email: 'existing@example.com',
+        isEmailVerified: true,
+      });
+
+      await expect(
+        service.register({
+          email: 'existing@example.com',
+          password: 'Password123!',
+        }),
+      ).rejects.toThrow(ConflictException);
+    });
+
+    it('should update unverified candidate and resend code', async () => {
+      prismaService.user.findUnique.mockResolvedValue({
+        id: 'user-3',
+        email: 'unverified@example.com',
+        name: 'Unverified',
+        isEmailVerified: false,
+      });
+      prismaService.user.update.mockResolvedValue({});
+
+      const result = await service.register({
+        email: 'unverified@example.com',
+        password: 'NewPassword123!',
+      });
+
+      expect(result.requiresVerification).toBe(true);
+      expect(prismaService.user.update).toHaveBeenCalled();
+      expect(mailService.sendVerificationCode).toHaveBeenCalled();
+    });
+  });
+
+  describe('verifyEmailCode', () => {
+    it('should throw NotFoundException if user does not exist', async () => {
+      prismaService.user.findUnique.mockResolvedValue(null);
+
+      await expect(
+        service.verifyEmailCode({ email: 'missing@example.com', code: '123456' }),
+      ).rejects.toThrow(NotFoundException);
+    });
+
+    it('should return token immediately if already verified', async () => {
+      prismaService.user.findUnique.mockResolvedValue({
+        id: 'user-1',
+        email: 'verified@example.com',
+        isEmailVerified: true,
+      });
+
+      const res = await service.verifyEmailCode({
+        email: 'verified@example.com',
+        code: '123456',
+      });
+
+      expect(res.access_token).toBe('mock_jwt_token');
+      expect(res.user).toBe('user-1');
+    });
+
+    it('should throw BadRequestException if code is incorrect', async () => {
+      prismaService.user.findUnique.mockResolvedValue({
+        id: 'user-1',
+        email: 'test@example.com',
+        isEmailVerified: false,
+        verificationCode: '654321',
+        verificationCodeExpires: new Date(Date.now() + 600000),
+      });
+
+      await expect(
+        service.verifyEmailCode({ email: 'test@example.com', code: '111111' }),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('should throw BadRequestException if code expired', async () => {
+      prismaService.user.findUnique.mockResolvedValue({
+        id: 'user-1',
+        email: 'test@example.com',
+        isEmailVerified: false,
+        verificationCode: '123456',
+        verificationCodeExpires: new Date(Date.now() - 10000), // expired
+      });
+
+      await expect(
+        service.verifyEmailCode({ email: 'test@example.com', code: '123456' }),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('should successfully verify user and return token', async () => {
+      prismaService.user.findUnique.mockResolvedValue({
+        id: 'user-1',
+        email: 'test@example.com',
+        isEmailVerified: false,
+        verificationCode: '123456',
+        verificationCodeExpires: new Date(Date.now() + 600000),
+      });
+      prismaService.user.update.mockResolvedValue({
+        id: 'user-1',
+        email: 'test@example.com',
+        isEmailVerified: true,
+      });
+
+      const res = await service.verifyEmailCode({
+        email: 'test@example.com',
+        code: '123456',
+      });
+
+      expect(res.access_token).toBe('mock_jwt_token');
+      expect(prismaService.user.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ isEmailVerified: true, verificationCode: null }),
+        }),
+      );
+    });
+  });
+
+  describe('resendVerificationCode', () => {
+    it('should throw NotFoundException if user not found', async () => {
+      prismaService.user.findUnique.mockResolvedValue(null);
+
+      await expect(
+        service.resendVerificationCode({ email: 'notfound@example.com' }),
+      ).rejects.toThrow(NotFoundException);
+    });
+
+    it('should throw BadRequestException if user already verified', async () => {
+      prismaService.user.findUnique.mockResolvedValue({
+        email: 'verified@example.com',
+        isEmailVerified: true,
+      });
+
+      await expect(
+        service.resendVerificationCode({ email: 'verified@example.com' }),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('should throw BadRequestException if requested too soon (< 60s)', async () => {
+      prismaService.user.findUnique.mockResolvedValue({
+        id: 'user-1',
+        email: 'spam@example.com',
+        isEmailVerified: false,
+        verificationCodeExpires: new Date(Date.now() + 14.5 * 60 * 1000),
+      });
+
+      await expect(
+        service.resendVerificationCode({ email: 'spam@example.com' }),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('should send new code if cooldown passed', async () => {
+      prismaService.user.findUnique.mockResolvedValue({
+        id: 'user-1',
+        email: 'ok@example.com',
+        isEmailVerified: false,
+        verificationCodeExpires: new Date(Date.now() + 10 * 60 * 1000),
+      });
+      prismaService.user.update.mockResolvedValue({});
+
+      const res = await service.resendVerificationCode({ email: 'ok@example.com' });
+      expect(res.success).toBe(true);
+      expect(mailService.sendVerificationCode).toHaveBeenCalled();
+    });
+  });
+
+  describe('login', () => {
+    it('should throw UnauthorizedException if user not found', async () => {
+      prismaService.user.findUnique.mockResolvedValue(null);
+
+      await expect(
+        service.login({ email: 'missing@example.com', password: '123' }),
+      ).rejects.toThrow(UnauthorizedException);
+    });
+
+    it('should throw UnauthorizedException if password does not match', async () => {
+      const hash = await bcrypt.hash('CorrectPassword123', 10);
+      prismaService.user.findUnique.mockResolvedValue({
+        id: 'user-1',
+        email: 'user@example.com',
+        passwordHash: hash,
+      });
+
+      await expect(
+        service.login({ email: 'user@example.com', password: 'WrongPassword' }),
+      ).rejects.toThrow(UnauthorizedException);
+    });
+
+    it('should throw ForbiddenException if email not verified and send new OTP', async () => {
+      const hash = await bcrypt.hash('Password123', 10);
+      prismaService.user.findUnique.mockResolvedValue({
+        id: 'user-1',
+        email: 'unverified@example.com',
+        passwordHash: hash,
+        isEmailVerified: false,
+      });
+      prismaService.user.update.mockResolvedValue({});
+
+      await expect(
+        service.login({ email: 'unverified@example.com', password: 'Password123' }),
+      ).rejects.toThrow(ForbiddenException);
+
+      expect(mailService.sendVerificationCode).toHaveBeenCalled();
+    });
+
+    it('should return token if login credentials valid', async () => {
+      const hash = await bcrypt.hash('CorrectPassword123', 10);
+      prismaService.user.findUnique.mockResolvedValue({
+        id: 'user-1',
+        email: 'user@example.com',
+        passwordHash: hash,
+        isEmailVerified: true,
+      });
+
+      const res = await service.login({
+        email: 'user@example.com',
+        password: 'CorrectPassword123',
+      });
+
+      expect(res.access_token).toBe('mock_jwt_token');
+      expect(res.user).toBe('user-1');
+    });
+  });
+
+  describe('getProfile', () => {
+    it('should throw UnauthorizedException if user not found', async () => {
+      prismaService.user.findUnique.mockResolvedValue(null);
+
+      await expect(service.getProfile('unknown-id')).rejects.toThrow(UnauthorizedException);
+    });
+
+    it('should return profile with isAdmin set correctly', async () => {
+      prismaService.user.findUnique.mockResolvedValue({
+        id: 'admin-id',
+        email: 'dom.craft.digital@gmail.com',
+        name: 'Admin Vlad',
+        plan: 'PRO_STREAM',
+        tagBalance: 5000,
+      });
+
+      const profile = await service.getProfile('admin-id');
+      expect(profile.email).toBe('dom.craft.digital@gmail.com');
+      expect(profile.isAdmin).toBe(true);
     });
   });
 });
