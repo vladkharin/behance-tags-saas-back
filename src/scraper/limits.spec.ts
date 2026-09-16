@@ -1,0 +1,122 @@
+import { Test, TestingModule } from '@nestjs/testing';
+import { ScraperService } from './scraper.service';
+import { PrismaService } from '../prisma/prisma.service';
+import { ConfigService } from '@nestjs/config';
+import { BadRequestException } from '@nestjs/common';
+import { Plan } from '@prisma/client';
+
+describe('Project Limits & Plan Constraints', () => {
+  let service: ScraperService;
+  let prisma: any;
+  let queue: any;
+
+  beforeEach(async () => {
+    prisma = {
+      project: {
+        findUnique: jest.fn(),
+        count: jest.fn(),
+        upsert: jest.fn(),
+      },
+      user: {
+        findUnique: jest.fn(),
+      },
+    };
+
+    queue = {
+      add: jest.fn().mockResolvedValue({ id: 'job-1' }),
+    };
+
+    const module: TestingModule = await Test.createTestingModule({
+      providers: [
+        ScraperService,
+        { provide: PrismaService, useValue: prisma },
+        {
+          provide: ConfigService,
+          useValue: { get: jest.fn() },
+        },
+        {
+          provide: 'BullQueue_scraper-queue',
+          useValue: queue,
+        },
+      ],
+    }).compile();
+
+    service = module.get<ScraperService>(ScraperService);
+  });
+
+  describe('queueImportCase limit enforcement', () => {
+    it('throws BadRequestException when a FREE user tries to add a 2nd project', async () => {
+      prisma.project.findUnique.mockResolvedValue(null);
+      prisma.user.findUnique.mockResolvedValue({ id: 'user-free', plan: Plan.FREE });
+      prisma.project.count.mockResolvedValue(1);
+
+      await expect(
+        service.queueImportCase(
+          'https://www.behance.net/gallery/999999/New-Project',
+          'user-free',
+        ),
+      ).rejects.toThrow(BadRequestException);
+
+      expect(prisma.project.upsert).not.toHaveBeenCalled();
+    });
+
+    it('allows a FREE user to add their 1st project', async () => {
+      prisma.project.findUnique.mockResolvedValue(null);
+      prisma.user.findUnique.mockResolvedValue({ id: 'user-free', plan: Plan.FREE });
+      prisma.project.count.mockResolvedValue(0);
+      prisma.project.upsert.mockResolvedValue({ id: 'proj-1', url: 'https://behance.net/gallery/1/Test' });
+
+      const result = await service.queueImportCase(
+        'https://www.behance.net/gallery/1/Test',
+        'user-free',
+      );
+
+      expect(result).toBeDefined();
+      expect(prisma.project.upsert).toHaveBeenCalled();
+      expect(queue.add).toHaveBeenCalled();
+    });
+
+    it('throws BadRequestException when a DAILY_FRESH user exceeds 3 projects limit', async () => {
+      prisma.project.findUnique.mockResolvedValue(null);
+      prisma.user.findUnique.mockResolvedValue({ id: 'user-daily', plan: Plan.DAILY_FRESH });
+      prisma.project.count.mockResolvedValue(3);
+
+      await expect(
+        service.queueImportCase(
+          'https://www.behance.net/gallery/444444/Fourth-Project',
+          'user-daily',
+        ),
+      ).rejects.toThrow(/Лимит проектов для вашего тарифа \(3\)/);
+    });
+
+    it('allows a PRO_STREAM user to add up to 10 projects', async () => {
+      prisma.project.findUnique.mockResolvedValue(null);
+      prisma.user.findUnique.mockResolvedValue({ id: 'user-pro', plan: Plan.PRO_STREAM });
+      prisma.project.count.mockResolvedValue(9);
+      prisma.project.upsert.mockResolvedValue({ id: 'proj-10' });
+
+      const result = await service.queueImportCase(
+        'https://www.behance.net/gallery/101010/Tenth-Project',
+        'user-pro',
+      );
+
+      expect(result).toBeDefined();
+      expect(queue.add).toHaveBeenCalled();
+    });
+
+    it('throws BadRequestException if project is already owned by another user', async () => {
+      prisma.project.findUnique.mockResolvedValue({
+        id: 'proj-existing',
+        userId: 'other-user',
+        behanceId: '12345',
+      });
+
+      await expect(
+        service.queueImportCase(
+          'https://www.behance.net/gallery/12345/Stolen-Project',
+          'my-user',
+        ),
+      ).rejects.toThrow(/уже импортирован другим пользователем/);
+    });
+  });
+});

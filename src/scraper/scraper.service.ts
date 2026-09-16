@@ -606,6 +606,18 @@ export class ScraperService {
       );
     }
 
+    if (!existing) {
+      const user = await this.prisma.user.findUnique({ where: { id: userId } });
+      const currentCount = await this.prisma.project.count({ where: { userId } });
+      const maxAllowed =
+        user?.plan === Plan.PRO_STREAM ? 10 : user?.plan === Plan.DAILY_FRESH ? 3 : 1;
+      if (currentCount >= maxAllowed) {
+        throw new BadRequestException(
+          `Лимит проектов для вашего тарифа (${maxAllowed}) исчерпан. Пожалуйста, обновите тариф.`,
+        );
+      }
+    }
+
     const project = await this.prisma.project.upsert({
       where: { behanceId },
       update: {
