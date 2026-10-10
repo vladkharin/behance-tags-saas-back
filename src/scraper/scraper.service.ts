@@ -510,11 +510,9 @@ export class ScraperService {
               create: { projectId, tagId: tagRec.id, currentRank: rank },
             });
 
-            if (rank !== -1) {
-              await this.prisma.tagPositionHistory.create({
-                data: { projectId, tagId: tagRec.id, rank },
-              });
-            }
+            await this.prisma.tagPositionHistory.create({
+              data: { projectId, tagId: tagRec.id, rank },
+            });
           }
 
           success = true;
@@ -936,6 +934,7 @@ export class ScraperService {
 
     const project = await this.prisma.project.findFirst({
       where: { id: projectId, userId },
+      include: { tags: { include: { tag: true } } },
     });
 
     if (!project) {
@@ -961,6 +960,21 @@ export class ScraperService {
         formatted[tagName].push({ date: dateStr, rank: entry.rank });
       }
     }
+
+    // Если проект уже был проанализирован (lastAnalyzedAt), но за эту дату в истории ещё нет точек
+    // (например, при проверках, когда тег был вне ТОП-100), подмешиваем актуальный срез
+    if (project.lastAnalyzedAt && project.tags) {
+      const lastDateStr = project.lastAnalyzedAt.toISOString().split('T')[0];
+      for (const pt of project.tags) {
+        const tagName = pt.tag.name;
+        if (!formatted[tagName]) formatted[tagName] = [];
+        const existingIdx = formatted[tagName].findIndex((item) => item.date === lastDateStr);
+        if (existingIdx === -1 && pt.currentRank !== null && pt.currentRank !== undefined) {
+          formatted[tagName].push({ date: lastDateStr, rank: pt.currentRank });
+        }
+      }
+    }
+
     return { success: true, analytics: formatted };
   }
 
