@@ -1,0 +1,17 @@
+[Unit]
+Description=Bounded background applications and deployment builds
+
+[Slice]
+MemoryAccounting=yes
+MemoryHigh=768M
+MemoryMax=896M
+MemorySwapMax=256M
+CPUAccounting=yes
+CPUQuota=75%
+CPUWeight=25
+IOAccounting=yes
+IOWeight=25
+TasksMax=512
+
+[Install]
+WantedBy=multi-user.target
