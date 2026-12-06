@@ -1,6 +1,6 @@
 # VPS memory policy
 
-This 3916 MiB VPS reserves about 780 MiB for the host. API (1536 MiB), its PostgreSQL (384 MiB), Redis (128 MiB), and the secondary PostgreSQL (192 MiB) have hard individual limits. Reservations are best-effort reclaim protection, not preallocated or guaranteed RAM. API children, including Chrome and tmpfs, count against the API limit.
+This 3916 MiB VPS reserves about 780 MiB for the host. API (1536 MiB), its PostgreSQL (384 MiB), Redis (128 MiB), and the secondary PostgreSQL (192 MiB) have hard individual limits. Reservations are best-effort reclaim protection, not preallocated or guaranteed RAM. API children, including Chrome and tmpfs, count against the API limit. API, Redis, CraftHive and the technical proxy use an explicit 1 MiB swap allowance: on the installed Docker 28 engine, an equal RAM/swap total left the kernel swap limit unset during online updates. Check actual memory.max and memory.swap.max files as well as Docker metadata. PostgreSQL and administrative/build processes retain separate small swap allowances.
 
 `background.slice` bounds CraftHive, Prisma Studio, its technical web proxy and deployment builds together to 896 MiB RAM and 256 MiB swap, with 75% of one CPU. Per-container limits still apply. The collective limit is intentional: it prevents simultaneous background peaks from exhausting the host. A background service/build can be killed under that pool's limit without a host-wide OOM. Its own limit can still terminate an oversized API scan; `restart: always` and health/OOM monitoring remain necessary.
 

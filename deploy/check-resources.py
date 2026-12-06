@@ -19,9 +19,21 @@ def collect():
   if name in background and not in_background:issues.append(name+': outside background memory pool')
   if memory and (h.get('MemorySwap',0)<=0 or h['MemorySwap']>memory+256*MiB):issues.append(name+': unbounded or excessive swap allowance')
   if name not in caps and not in_background:issues.append(name+': unmanaged container outside background pool')
+  actual_swap=None
+  try:
+   cg=next(line.split('::',1)[1] for line in Path('/proc/'+str(d['State']['Pid'])+'/cgroup').read_text().splitlines() if line.startswith('0::'))
+   actual_root=Path('/sys/fs/cgroup')/cg.lstrip('/')
+   actual_memory=(actual_root/'memory.max').read_text().strip()
+   swap_text=(actual_root/'memory.swap.max').read_text().strip()
+   actual_swap=None if swap_text=='max' else int(swap_text)
+   expected_swap=max(0,h.get('MemorySwap',0)-memory)
+   if actual_memory=='max' or int(actual_memory)!=memory:issues.append(name+': kernel RAM limit mismatch')
+   if actual_swap is None or actual_swap>expected_swap:issues.append(name+': kernel swap limit is not enforced')
+  except (FileNotFoundError,ProcessLookupError):
+   if name in caps:issues.append(name+': running cgroup unavailable')
   if not in_background:foreground+=memory
   if d['State'].get('OOMKilled'):issues.append(name+': latest exit was OOM-killed')
-  containers.append({'name':name,'limitMiB':memory//MiB,'swapTotalMiB':h.get('MemorySwap',0)//MiB,'reservationMiB':h.get('MemoryReservation',0)//MiB,'parent':parent,'restarts':d.get('RestartCount',0),'oomKilled':d['State'].get('OOMKilled',False)})
+  containers.append({'name':name,'limitMiB':memory//MiB,'swapTotalMiB':h.get('MemorySwap',0)//MiB,'actualSwapMiB':actual_swap//MiB if actual_swap is not None else None,'reservationMiB':h.get('MemoryReservation',0)//MiB,'parent':parent,'restarts':d.get('RestartCount',0),'oomKilled':d['State'].get('OOMKilled',False)})
  missing=set(caps)-{x['name'] for x in containers}
  issues.extend(name+': required container not running' for name in sorted(missing))
  pool=Path('/sys/fs/cgroup/background.slice');pool_max=None;pool_events={}
