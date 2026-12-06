@@ -29,6 +29,7 @@ export class RobokassaService {
     amount: number,
     invId: number,
     desc: string,
+    email?: string,
   ) {
     const login = this.config.get('ROBO_MERCHANT_LOGIN');
     const { p1 } = this.passwords;
@@ -45,6 +46,7 @@ export class RobokassaService {
     let url = `https://auth.robokassa.ru/Merchant/Index.aspx?MerchantLogin=${login}&OutSum=${amount}&InvId=${invId}&Description=${encodeURIComponent(desc)}&SignatureValue=${signature}&shp_userId=${userId}`;
 
     if (this.isTest) url += '&isTest=1';
+    if (email) url += `&Email=${encodeURIComponent(email)}`;
 
     return url;
   }

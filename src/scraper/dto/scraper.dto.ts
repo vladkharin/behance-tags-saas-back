@@ -5,12 +5,21 @@ import {
   IsOptional,
   IsString,
   IsUrl,
+  ArrayMaxSize,
+  MaxLength,
 } from 'class-validator';
 
 export class ImportCaseDto {
   @IsUrl({}, { message: 'Укажите корректный URL кейса Behance' })
   @IsNotEmpty({ message: 'URL кейса обязателен' })
   url!: string;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(500)
+  @IsString({ each: true })
+  @MaxLength(120, { each: true })
+  tags?: string[];
 }
 
 export class ToggleScheduleDto {
@@ -21,6 +30,8 @@ export class ToggleScheduleDto {
 export class AnalyzeProjectDto {
   @IsOptional()
   @IsArray({ message: 'tags должен быть массивом строк' })
+  @ArrayMaxSize(500)
+  @MaxLength(120, { each: true })
   @IsString({ each: true, message: 'Каждый тег должен быть строкой' })
   tags?: string[];
 }

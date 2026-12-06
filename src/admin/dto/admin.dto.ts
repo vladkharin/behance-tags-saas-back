@@ -1,4 +1,4 @@
-import { IsEnum, IsInt, IsOptional, IsString, Min } from 'class-validator';
+import { IsDateString, IsEnum, IsInt, IsOptional, IsString, Max, Min } from 'class-validator';
 import { Plan, PaymentStatus, PaymentProvider } from '@prisma/client';
 
 export class AdminGetUsersDto {
@@ -18,6 +18,7 @@ export class AdminGetUsersDto {
   @IsOptional()
   @IsInt()
   @Min(1)
+  @Max(100)
   limit?: number = 20;
 }
 
@@ -26,12 +27,13 @@ export class AdminUpdateUserPlanDto {
   plan: Plan;
 
   @IsOptional()
-  @IsString()
+  @IsDateString()
   planExpiresAt?: string;
 }
 
 export class AdminAdjustBalanceDto {
   @IsInt()
+  @Min(0)
   amount: number;
 
   @IsEnum(['SET', 'INCREMENT', 'DECREMENT'])
@@ -59,5 +61,6 @@ export class AdminGetPaymentsDto {
   @IsOptional()
   @IsInt()
   @Min(1)
+  @Max(100)
   limit?: number = 20;
 }

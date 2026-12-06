@@ -14,6 +14,7 @@ enum AnalysisStatus {
   IDLE
   PENDING
   PROCESSING
+  FAILED
 }
 
 enum Plan {
@@ -40,6 +41,7 @@ model Payment {
   orderNumber Int    @unique @default(autoincrement())
 
   externalId String?         @unique // ID транзакции в Робокассе или Лаве
+  payerEmail String? // Контакт покупателя у провайдера; не определяет получателя тарифа
   amount     Float // Сумма платежа
   currency   String          @default("RUB")
   status     PaymentStatus   @default(PENDING)
@@ -90,7 +92,9 @@ model Project {
   comments             Int                  @default(0)
   userId               String
   user                 User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
-  lastAnalyzedAt       DateTime             @default(now())
+  lastAnalyzedAt       DateTime?
+  lastAnalysisAttemptAt DateTime?
+  analysisError        String?
   isScheduled          Boolean              @default(true)
   tags                 ProjectTag[]
   createdAt            DateTime             @default(now())
@@ -117,6 +121,7 @@ model ProjectTag {
   tag         Tag     @relation(fields: [tagId], references: [id], onDelete: Cascade)
   currentRank Int? // Текущее место по этому тегу в поиске (null — если вне топа)
   onChart     Boolean @default(false)
+  isActive    Boolean @default(true)
 
   // ИСПРАВЛЕНИЕ: Добавили @default(now()), чтобы старые 7 строк получили текущую дату при миграции
   updatedAt DateTime @default(now()) @updatedAt

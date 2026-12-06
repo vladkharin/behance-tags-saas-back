@@ -63,7 +63,7 @@ export class ScraperController {
     @CurrentUser('id') userId: string,
     @Body() dto: ImportCaseDto,
   ) {
-    return this.scraperService.queueImportCase(dto.url, userId);
+    return this.scraperService.queueImportCase(dto.url, userId, dto.tags);
   }
 
   /**

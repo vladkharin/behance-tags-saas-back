@@ -1,27 +1,30 @@
 import {
-  Controller,
-  Post,
-  Body,
   BadRequestException,
-  Logger,
+  Body,
+  ConflictException,
+  Controller,
   Headers,
+  HttpCode,
+  Logger,
+  Post,
   UnauthorizedException,
   UseGuards,
 } from '@nestjs/common';
+import { Payment, Plan } from '@prisma/client';
+import { ConfigService } from '@nestjs/config';
+import { isEmail } from 'class-validator';
+import * as crypto from 'crypto';
 import { RobokassaService } from './robokassa.service';
 import { PLANS_CONFIG, FUEL_CONFIG } from './billing.constants';
 import { PrismaService } from '../prisma/prisma.service';
 import { LavaService } from './lava.service';
-import { ConfigService } from '@nestjs/config';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { CurrentUser } from '../common/decorators/user.decorator';
 import { CreatePaymentDto } from './dto/billing.dto';
-import * as crypto from 'crypto';
 
 @Controller('billing')
 export class BillingController {
   private readonly logger = new Logger(BillingController.name);
-
   constructor(
     private prisma: PrismaService,
     private robokassa: RobokassaService,
@@ -29,273 +32,208 @@ export class BillingController {
     private configService: ConfigService,
   ) {}
 
-  // 1. Создание платежа (Защищено JWT: пользователь платит только за себя)
   @UseGuards(JwtAuthGuard)
   @Post('create-payment')
   async createPayment(
     @CurrentUser('id') userId: string,
     @Body() dto: CreatePaymentDto,
   ) {
-    const { target, type, currency } = dto;
-    this.logger.log(
-      `[Create Payment] Запрос: User ${userId}, Target: ${target}, Type: ${type}, Currency: ${currency}`,
-    );
-
-    const user = await this.prisma.user.findUnique({ where: { id: userId } });
-    if (!user) {
-      throw new BadRequestException('Пользователь не найден');
-    }
-
-    const config =
-      type === 'PLAN' ? PLANS_CONFIG[target] : FUEL_CONFIG[target];
-    if (!config) {
-      throw new BadRequestException('Неверный тариф или пакет');
-    }
-
-    // --- ЛОГИКА ДЛЯ РУБЛЕЙ (ROBOKASSA) ---
-    if (currency === 'RUB') {
-      const payment = await this.prisma.payment.create({
-        data: {
-          userId,
-          amount: config.priceRub,
-          currency: 'RUB',
-          provider: 'ROBOKASSA',
-          type,
-          targetName: target,
-          status: 'PENDING',
-        },
-      });
-
-      const url = this.robokassa.generatePaymentUrl(
-        userId,
-        config.priceRub,
-        payment.orderNumber,
-        config.label,
+    if (!dto.expectedUserId || dto.expectedUserId !== userId) {
+      throw new ConflictException(
+        'Аккаунт изменился. Проверьте получателя и подтвердите оплату заново.',
       );
-
-      return { url };
     }
-
-    // --- ЛОГИКА ДЛЯ USD/EUR (LAVA API v3) ---
-    else {
-      const offerId = this.configService.get<string>(config.envOfferKey);
-      if (!offerId) {
-        this.logger.error(
-          `[Lava API] Offer ID не найден в .env для ключа: ${config.envOfferKey}`,
-        );
-        throw new BadRequestException('Ошибка конфигурации платежного шлюза');
-      }
-
-      const amount = config.priceUsd;
-
-      try {
-        const url = await this.lavatop.createInvoice(
+    const user = await this.prisma.user.findUnique({ where: { id: userId } });
+    if (!user) throw new BadRequestException('Пользователь не найден');
+    if (!user.isEmailVerified)
+      throw new BadRequestException('Сначала подтвердите почту');
+    const { target, type, currency } = dto;
+    const catalog = type === 'PLAN' ? PLANS_CONFIG : FUEL_CONFIG;
+    const config = Object.prototype.hasOwnProperty.call(catalog, target)
+      ? catalog[target]
+      : undefined;
+    if (!config) throw new BadRequestException('Неверный тариф или пакет');
+    const offerId =
+      currency === 'RUB'
+        ? undefined
+        : this.configService.get<string>(config.envOfferKey);
+    if (currency !== 'RUB' && !offerId)
+      throw new BadRequestException('Ошибка конфигурации платежного шлюза');
+    const payment = await this.prisma.payment.create({
+      data: {
+        userId: user.id,
+        amount: currency === 'RUB' ? config.priceRub : config.priceUsd,
+        currency,
+        provider: currency === 'RUB' ? 'ROBOKASSA' : 'LAVA',
+        type,
+        targetName: target,
+        status: 'PENDING',
+      },
+    });
+    if (currency === 'RUB')
+      return {
+        url: this.robokassa.generatePaymentUrl(
+          user.id,
+          payment.amount,
+          payment.orderNumber,
+          config.label,
           user.email,
-          offerId,
-          amount,
-          currency,
-        );
-
-        this.logger.log(`[Lava API] Ссылка создана для ${user.email}: ${url}`);
-        return { url };
-      } catch (err) {
-        this.logger.error(`[Lava API] Ошибка создания счета: ${err.message}`);
-        throw new BadRequestException('Ошибка создания счета в Lava.top');
-      }
+        ),
+      };
+    try {
+      const invoice = await this.lavatop.createInvoice(
+        user.email,
+        offerId!,
+        payment.amount,
+        currency,
+      );
+      await this.prisma.payment.update({
+        where: { id: payment.id },
+        data: { externalId: invoice.id },
+      });
+      return { url: invoice.url };
+    } catch {
+      await this.prisma.payment.update({
+        where: { id: payment.id },
+        data: { status: 'FAILED' },
+      });
+      throw new BadRequestException('Ошибка создания счета в Lava.top');
     }
   }
 
-  // 2. WEBHOOK от Робокассы
-  @Post('robokassa/result')
-  async robokassaResult(@Body() body: any) {
-    this.logger.log('--- [Robokassa Webhook] ПРИШЕЛ ЗАПРОС ---');
-    this.logger.log(`Payload: ${JSON.stringify(body)}`);
+  private payerEmail(value: unknown): string | undefined {
+    if (typeof value !== 'string') return undefined;
+    const email = value.trim().toLowerCase();
+    return email.length <= 320 && isEmail(email) ? email : undefined;
+  }
 
-    const { OutSum, InvId, SignatureValue, shp_userId } = body;
-
-    const isValid = this.robokassa.verifySignature(
-      OutSum,
-      InvId,
-      SignatureValue,
-      shp_userId,
-    );
-    if (!isValid) return 'bad sign';
-
-    const payment = await this.prisma.payment.findUnique({
-      where: { orderNumber: Number(InvId) },
-      include: { user: true },
-    });
-
-    if (!payment) {
-      this.logger.error(`[Robokassa Webhook] Платеж #${InvId} не найден`);
-      return `OK${InvId}`;
+  private checkAmount(payment: Payment, amount: unknown, currency: string) {
+    if (
+      (typeof amount !== 'number' && typeof amount !== 'string') ||
+      !/^\d+(?:\.\d{1,6})?$/.test(String(amount)) ||
+      !Number.isFinite(Number(amount)) ||
+      Number(amount) <= 0 ||
+      Number(amount) !== payment.amount ||
+      currency !== payment.currency
+    ) {
+      throw new BadRequestException('Сумма или валюта не совпадает с заказом');
     }
+  }
 
-    // Идемпотентность: если уже успешно оплачен, не начисляем повторно
-    if (payment.status === 'SUCCESS') {
-      this.logger.log(`[Robokassa Webhook] Платеж #${InvId} уже обработан`);
-      return `OK${InvId}`;
-    }
-
+  private async settlePayment(payment: Payment, payerEmail?: string) {
     const config =
       payment.type === 'PLAN'
         ? PLANS_CONFIG[payment.targetName]
         : FUEL_CONFIG[payment.targetName];
-
-    if (!config) {
-      this.logger.error(
-        `[Robokassa Webhook] Неизвестный продукт ${payment.targetName}`,
-      );
-      return `OK${InvId}`;
-    }
-
-    try {
-      await this.prisma.$transaction([
-        this.prisma.payment.update({
-          where: { id: payment.id },
-          data: { status: 'SUCCESS', externalId: String(InvId) },
-        }),
-        this.prisma.user.update({
-          where: { id: shp_userId },
-          data: {
-            plan:
-              payment.type === 'PLAN'
-                ? (payment.targetName as any)
-                : payment.user.plan,
-            tagBalance: { increment: config.tags },
-            planExpiresAt:
-              payment.type === 'PLAN'
-                ? new Date(Date.now() + 30 * 24 * 60 * 60 * 1000)
-                : payment.user.planExpiresAt,
-          },
-        }),
-      ]);
-      this.logger.log(`[Robokassa Webhook] ✅ Успешно начислено для #${InvId}`);
-      return `OK${InvId}`;
-    } catch (error) {
-      this.logger.error(`[Robokassa Webhook] Ошибка транзакции: ${error.message}`);
-      return 'error internal';
-    }
+    if (!config) throw new BadRequestException('Неизвестный продукт заказа');
+    await this.prisma.$transaction(async (tx) => {
+      // Only the winner of the conditional row update credits the immutable order owner.
+      const claimed = await tx.payment.updateMany({
+        where: { id: payment.id, status: { not: 'SUCCESS' } },
+        data: { status: 'SUCCESS', payerEmail },
+      });
+      if (claimed.count === 0) {
+        if (payerEmail)
+          await tx.payment.updateMany({
+            where: { id: payment.id, payerEmail: null },
+            data: { payerEmail },
+          });
+        return;
+      }
+      await tx.user.update({
+        where: { id: payment.userId },
+        data: {
+          tagBalance: { increment: config.tags },
+          ...(payment.type === 'PLAN'
+            ? {
+                plan: payment.targetName as Plan,
+                planExpiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
+              }
+            : {}),
+        },
+      });
+    });
   }
 
-  // 3. WEBHOOK от Lava.top (v3)
+  @Post('robokassa/result')
+  @HttpCode(200)
+  async robokassaResult(@Body() body: any) {
+    const { OutSum, InvId, SignatureValue, shp_userId } = body;
+    if (
+      typeof SignatureValue !== 'string' ||
+      typeof shp_userId !== 'string' ||
+      !/^\d+$/.test(String(InvId)) ||
+      !Number.isSafeInteger(Number(InvId))
+    )
+      throw new BadRequestException('Некорректное уведомление');
+    if (
+      !this.robokassa.verifySignature(
+        String(OutSum),
+        String(InvId),
+        SignatureValue,
+        shp_userId,
+      )
+    )
+      return 'bad sign';
+    const payment = await this.prisma.payment.findUnique({
+      where: { orderNumber: Number(InvId) },
+    });
+    if (!payment || payment.provider !== 'ROBOKASSA')
+      throw new BadRequestException('Заказ не найден');
+    if (payment.userId !== shp_userId)
+      throw new BadRequestException(
+        'Получатель не совпадает с владельцем заказа',
+      );
+    this.checkAmount(payment, OutSum, 'RUB');
+    await this.settlePayment(
+      payment,
+      this.payerEmail(body.EMail ?? body.Email ?? body.email),
+    );
+    await this.prisma.payment.updateMany({
+      where: { id: payment.id, externalId: null },
+      data: { externalId: String(InvId) },
+    });
+    this.logger.log(`[Robokassa] Заказ #${InvId} обработан`);
+    return `OK${InvId}`;
+  }
+
   @Post('lava/webhook')
+  @HttpCode(200)
   async lavaWebhook(
     @Body() body: any,
     @Headers('authorization') authHeader: string,
   ) {
-    this.logger.log('--- [Lava Webhook] ПРИШЕЛ ЗАПРОС ---');
-    this.logger.log(`Payload: ${JSON.stringify(body)}`);
-
-    // Безопасная проверка Basic Auth
-    const expectedLogin = this.configService.get<string>('LAVA_WEBHOOK_LOGIN') || '';
-    const expectedPassword =
-      this.configService.get<string>('LAVA_WEBHOOK_PASSWORD') || '';
-    const expectedAuth = `Basic ${Buffer.from(
-      `${expectedLogin}:${expectedPassword}`,
-    ).toString('base64')}`;
-
-    const authBuf = Buffer.from(authHeader || '');
-    const expBuf = Buffer.from(expectedAuth);
-
-    const isAuthValid =
-      authBuf.length === expBuf.length &&
-      crypto.timingSafeEqual(authBuf, expBuf);
-
-    if (!isAuthValid) {
-      this.logger.error('[Lava Webhook] ❌ ОШИБКА АВТОРИЗАЦИИ ВЕБХУКА');
+    const login = this.configService.get<string>('LAVA_WEBHOOK_LOGIN');
+    const password = this.configService.get<string>('LAVA_WEBHOOK_PASSWORD');
+    if (!login || !password) throw new UnauthorizedException();
+    const expected = Buffer.from(
+      `Basic ${Buffer.from(`${login}:${password}`).toString('base64')}`,
+    );
+    const received = Buffer.from(authHeader || '');
+    if (
+      expected.length !== received.length ||
+      !crypto.timingSafeEqual(expected, received)
+    )
       throw new UnauthorizedException();
-    }
-
-    const { status, amount, offerId, email, id: transactionId } = body;
-    if (status !== 'success') return { status: 'ignored' };
-
-    const externalIdStr = String(transactionId || '');
-
-    // Идемпотентность: проверяем, не был ли этот платеж уже зачислен
-    if (externalIdStr) {
-      const existingPayment = await this.prisma.payment.findUnique({
-        where: { externalId: externalIdStr },
-      });
-      if (existingPayment && existingPayment.status === 'SUCCESS') {
-        this.logger.log(
-          `[Lava Webhook] Платеж ${externalIdStr} уже был успешно обработан ранее`,
-        );
-        return { status: 'success' };
-      }
-    }
-
-    const user = await this.prisma.user.findUnique({ where: { email } });
-    if (!user) {
-      this.logger.error(
-        `[Lava Webhook] Пользователь с email ${email} не найден`,
-      );
-      return { status: 'error', message: 'User not found' };
-    }
-
-    // Определяем продукт по offerId
-    let target = '';
-    let type: 'PLAN' | 'FUEL' = 'PLAN';
-
-    const dailyOffer = this.configService.get('LAVA_OFFER_ID_DAILY_FRESH');
-    const proOffer = this.configService.get('LAVA_OFFER_ID_PRO_STREAM');
-    const fuel500Offer = this.configService.get('LAVA_OFFER_ID_500');
-    const fuel2000Offer = this.configService.get('LAVA_OFFER_ID_2000');
-
-    if (offerId === dailyOffer) {
-      target = 'DAILY_FRESH';
-      type = 'PLAN';
-    } else if (offerId === proOffer) {
-      target = 'PRO_STREAM';
-      type = 'PLAN';
-    } else if (offerId === fuel500Offer) {
-      target = '500';
-      type = 'FUEL';
-    } else if (offerId === fuel2000Offer) {
-      target = '2000';
-      type = 'FUEL';
-    }
-
-    const config = type === 'PLAN' ? PLANS_CONFIG[target] : FUEL_CONFIG[target];
-    if (!config) {
-      this.logger.error(`[Lava Webhook] Неизвестный offerId: ${offerId}`);
-      return { status: 'error', message: 'Unknown product' };
-    }
-
-    try {
-      await this.prisma.$transaction([
-        this.prisma.payment.create({
-          data: {
-            userId: user.id,
-            amount: Number(amount) || config.priceUsd,
-            currency: 'USD',
-            provider: 'LAVA',
-            type,
-            targetName: target,
-            status: 'SUCCESS',
-            externalId: externalIdStr || undefined,
-          },
-        }),
-        this.prisma.user.update({
-          where: { id: user.id },
-          data: {
-            plan: type === 'PLAN' ? (target as any) : user.plan,
-            tagBalance: { increment: config.tags },
-            planExpiresAt:
-              type === 'PLAN'
-                ? new Date(Date.now() + 30 * 24 * 60 * 60 * 1000)
-                : user.planExpiresAt,
-          },
-        }),
-      ]);
-
-      this.logger.log(
-        `[Lava Webhook] ✅ УСПЕХ: Начислено ${config.tags} тегов пользователю ${user.email}`,
-      );
-      return { status: 'success' };
-    } catch (err) {
-      this.logger.error(`[Lava Webhook] Ошибка БД: ${err.message}`);
-      return { status: 'error' };
-    }
+    if (
+      body.eventType
+        ? body.eventType !== 'payment.success'
+        : body.status !== 'success'
+    )
+      return { status: 'ignored' };
+    const id = body.contractId ?? body.invoiceId ?? body.id;
+    if (typeof id !== 'string' || !id)
+      throw new BadRequestException('Отсутствует ID счета');
+    const payment = await this.prisma.payment.findUnique({
+      where: { externalId: id },
+    });
+    if (!payment || payment.provider !== 'LAVA')
+      throw new BadRequestException('Счет не привязан к заказу');
+    this.checkAmount(payment, body.amount, body.currency);
+    await this.settlePayment(
+      payment,
+      this.payerEmail(body.buyer?.email ?? body.email),
+    );
+    return { status: 'success' };
   }
 }

@@ -8,14 +8,17 @@ const targetHost = process.env.PRISMA_STUDIO_HOST || 'prisma-studio';
 const targetPort = process.env.PRISMA_STUDIO_TARGET_PORT || 5554;
 
 const expectedUser =
-  process.env.BULL_BOARD_USER || process.env.ADMIN_USER || 'admin';
+  process.env.BULL_BOARD_USER || process.env.ADMIN_USER;
 const expectedPassword =
   process.env.BULL_BOARD_PASSWORD ||
-  process.env.ADMIN_PASSWORD ||
-  'vladMatrixQueues2026SafeAdmin';
+  process.env.ADMIN_PASSWORD;
 
 // Basic Auth Middleware
 app.use((req, res, next) => {
+  if (!expectedUser || !expectedPassword) {
+    res.status(401).send('Admin credentials are not configured.');
+    return;
+  }
   const authHeader = req.headers['authorization'];
   if (!authHeader || !authHeader.startsWith('Basic ')) {
     res.setHeader(
@@ -30,7 +33,9 @@ app.use((req, res, next) => {
   const credentials = Buffer.from(base64Credentials, 'base64').toString(
     'utf8',
   );
-  const [user, password] = credentials.split(':');
+  const separator = credentials.indexOf(':');
+  const user = credentials.slice(0, separator);
+  const password = separator < 0 ? '' : credentials.slice(separator + 1);
 
   const userBuffer = Buffer.from(user || '');
   const expUserBuffer = Buffer.from(expectedUser);

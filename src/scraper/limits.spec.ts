@@ -15,12 +15,16 @@ describe('Project Limits & Plan Constraints', () => {
       project: {
         findUnique: jest.fn(),
         count: jest.fn(),
-        upsert: jest.fn(),
+        create: jest.fn(),
+        update: jest.fn(),
       },
       user: {
         findUnique: jest.fn(),
       },
     };
+
+    prisma.$queryRaw = jest.fn();
+    prisma.$transaction = jest.fn(callback => callback(prisma));
 
     queue = {
       add: jest.fn().mockResolvedValue({ id: 'job-1' }),
@@ -57,14 +61,14 @@ describe('Project Limits & Plan Constraints', () => {
         ),
       ).rejects.toThrow(BadRequestException);
 
-      expect(prisma.project.upsert).not.toHaveBeenCalled();
+      expect(prisma.project.create).not.toHaveBeenCalled();
     });
 
     it('allows a FREE user to add their 1st project', async () => {
       prisma.project.findUnique.mockResolvedValue(null);
       prisma.user.findUnique.mockResolvedValue({ id: 'user-free', plan: Plan.FREE });
       prisma.project.count.mockResolvedValue(0);
-      prisma.project.upsert.mockResolvedValue({ id: 'proj-1', url: 'https://behance.net/gallery/1/Test' });
+      prisma.project.create.mockResolvedValue({ id: 'proj-1', url: 'https://behance.net/gallery/1/Test' });
 
       const result = await service.queueImportCase(
         'https://www.behance.net/gallery/1/Test',
@@ -72,7 +76,7 @@ describe('Project Limits & Plan Constraints', () => {
       );
 
       expect(result).toBeDefined();
-      expect(prisma.project.upsert).toHaveBeenCalled();
+      expect(prisma.project.create).toHaveBeenCalled();
       expect(queue.add).toHaveBeenCalled();
     });
 
@@ -86,14 +90,14 @@ describe('Project Limits & Plan Constraints', () => {
           'https://www.behance.net/gallery/444444/Fourth-Project',
           'user-daily',
         ),
-      ).rejects.toThrow(/Лимит проектов для вашего тарифа \(3\)/);
+      ).rejects.toThrow(/Лимит проектов \(3\)/);
     });
 
     it('allows a PRO_STREAM user to add up to 10 projects', async () => {
       prisma.project.findUnique.mockResolvedValue(null);
       prisma.user.findUnique.mockResolvedValue({ id: 'user-pro', plan: Plan.PRO_STREAM });
       prisma.project.count.mockResolvedValue(9);
-      prisma.project.upsert.mockResolvedValue({ id: 'proj-10' });
+      prisma.project.create.mockResolvedValue({ id: 'proj-10' });
 
       const result = await service.queueImportCase(
         'https://www.behance.net/gallery/101010/Tenth-Project',
@@ -105,6 +109,7 @@ describe('Project Limits & Plan Constraints', () => {
     });
 
     it('throws BadRequestException if project is already owned by another user', async () => {
+      prisma.user.findUnique.mockResolvedValue({ id: 'my-user', plan: Plan.FREE });
       prisma.project.findUnique.mockResolvedValue({
         id: 'proj-existing',
         userId: 'other-user',

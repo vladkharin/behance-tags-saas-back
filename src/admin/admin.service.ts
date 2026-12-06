@@ -202,6 +202,7 @@ export class AdminService {
       );
       const latestAnalysis = u.projects
         .map((p) => p.lastAnalyzedAt)
+        .filter((date): date is Date => date !== null)
         .sort((a, b) => new Date(b).getTime() - new Date(a).getTime())[0];
 
       return {
@@ -305,21 +306,24 @@ export class AdminService {
 
   // 5. КОРРЕКТИРОВКА БАЛАНСА ТЕГОВ
   async adjustUserBalance(userId: string, dto: AdminAdjustBalanceDto) {
-    const user = await this.prisma.user.findUnique({ where: { id: userId } });
-    if (!user) throw new NotFoundException('Пользователь не найден');
+    return this.prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM "User" WHERE id = ${userId} FOR UPDATE`;
+      const user = await tx.user.findUnique({ where: { id: userId } });
+      if (!user) throw new NotFoundException('Пользователь не найден');
 
-    let newBalance = user.tagBalance;
-    if (dto.mode === 'SET') {
-      newBalance = Math.max(0, dto.amount);
-    } else if (dto.mode === 'INCREMENT') {
-      newBalance = Math.max(0, user.tagBalance + dto.amount);
-    } else if (dto.mode === 'DECREMENT') {
-      newBalance = Math.max(0, user.tagBalance - dto.amount);
-    }
+      let newBalance = user.tagBalance;
+      if (dto.mode === 'SET') {
+        newBalance = Math.max(0, dto.amount);
+      } else if (dto.mode === 'INCREMENT') {
+        newBalance = Math.max(0, user.tagBalance + dto.amount);
+      } else if (dto.mode === 'DECREMENT') {
+        newBalance = Math.max(0, user.tagBalance - dto.amount);
+      }
 
-    return await this.prisma.user.update({
-      where: { id: userId },
-      data: { tagBalance: newBalance },
+      return await tx.user.update({
+        where: { id: userId },
+        data: { tagBalance: newBalance },
+      });
     });
   }
 
@@ -335,6 +339,7 @@ export class AdminService {
       const q = search.trim();
       where.OR = [
         { user: { email: { contains: q, mode: 'insensitive' } } },
+        { payerEmail: { contains: q, mode: 'insensitive' } },
         { targetName: { contains: q, mode: 'insensitive' } },
         { externalId: { contains: q } },
       ];

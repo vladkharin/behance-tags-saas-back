@@ -16,10 +16,10 @@ jobs:
       - name: 📥 Checkout Repository
         uses: actions/checkout@v4
 
-      - name: 🟢 Setup Node.js 20.x
+      - name: 🟢 Setup Node.js 24.x
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 24
           cache: "npm"
 
       - name: 📦 Install Dependencies
@@ -30,6 +30,9 @@ jobs:
 
       - name: 🗄️ Generate Prisma Client
         run: npx prisma generate
+
+      - name: Run regression tests
+        run: npm test -- --runInBand
 
       - name: 🏗️ Build Backend
         run: npm run build
@@ -51,14 +54,16 @@ jobs:
           password: ${{ secrets.SERVER_PASSWORD }}
           port: ${{ secrets.SERVER_PORT || 22 }}
           script: |
+            set -eu
             echo "🚀 Starting deployment of BeRanked Backend..."
             cd ~/projects/behance-tags-saas-back || exit 1
             git fetch --all
-            git reset --hard origin/master
+            git merge --ff-only origin/master
             echo "🐳 Rebuilding and restarting Docker containers..."
             docker compose up -d --build
-            echo "🗄️ Syncing Prisma Database Schema..."
-            docker compose exec -T api npx prisma db push
-            echo "🧹 Cleaning unused docker images..."
-            docker image prune -f
+            for attempt in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+              if curl --fail --silent http://127.0.0.1:3000/health > /dev/null; then break; fi
+              sleep 2
+            done
+            curl --fail --silent http://127.0.0.1:3000/health
             echo "✅ Backend deployment finished successfully!"

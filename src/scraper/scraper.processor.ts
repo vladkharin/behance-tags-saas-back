@@ -16,11 +16,12 @@ export class ScraperProcessor extends WorkerHost {
 
     switch (job.name) {
       case 'import-project': {
-        const { projectId, url, userId } = job.data;
+        const { projectId, url, userId, tags } = job.data;
         return await this.scraperService.importCaseLogic(
           projectId,
           url,
           userId,
+          tags,
         );
       }
 
@@ -29,6 +30,7 @@ export class ScraperProcessor extends WorkerHost {
         return await this.scraperService.analyzeProjectPositions(
           projectId,
           tags,
+          job.timestamp,
         );
       }
 

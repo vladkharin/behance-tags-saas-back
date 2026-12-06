@@ -53,6 +53,7 @@ describe('LavaService', () => {
         offerId: 'offer_daily',
         amount: 3.99,
         currency: 'USD',
+        periodicity: 'ONE_TIME',
       },
       expect.objectContaining({
         headers: expect.objectContaining({
@@ -60,7 +61,7 @@ describe('LavaService', () => {
         }),
       }),
     );
-    expect(url).toBe('https://pay.lava.top/invoice/12345');
+    expect(url).toEqual({ id: 'inv_123', url: 'https://pay.lava.top/invoice/12345' });
   });
 
   it('should throw error when axios request fails', async () => {

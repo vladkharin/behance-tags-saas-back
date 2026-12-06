@@ -5,6 +5,7 @@ import {
   Post,
   UseGuards,
   Request,
+  Header,
 } from '@nestjs/common';
 import { AuthService } from './auth.service';
 import { RegisterDto, LoginDto, VerifyCodeDto, ResendCodeDto } from './dto/auth.dto';
@@ -42,6 +43,7 @@ export class AuthController {
   // Эндпоинт для проверки: вернет данные юзера + статус isAdmin
   @UseGuards(JwtAuthGuard)
   @Get('me')
+  @Header('Cache-Control', 'no-store')
   async getProfile(@Request() req: any) {
     const userId = req.user?.id || req.user?.sub;
     return await this.authService.getProfile(userId);

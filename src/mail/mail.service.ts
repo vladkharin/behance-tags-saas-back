@@ -41,7 +41,7 @@ export class MailService {
               pass,
             },
             tls: {
-              rejectUnauthorized: false,
+              rejectUnauthorized: true,
             },
             connectionTimeout: 15000,
             greetingTimeout: 15000,
@@ -54,13 +54,14 @@ export class MailService {
         this.logger.error('[MailService] Ошибка настройки SMTP транспорта:', err);
       }
     } else {
-      this.logger.warn('[MailService] SMTP не настроен в .env (коды верификации будут логироваться в консоль сервера)');
+      this.logger.warn('[MailService] SMTP не настроен; для доставки требуется Resend API или настройка SMTP');
     }
   }
 
   async sendVerificationCode(to: string, code: string, userName?: string): Promise<boolean> {
     const from = this.configService.get<string>('SMTP_FROM') || 'BeRanked <dom.craft.digital@gmail.com>';
     const greeting = userName ? `Здравствуйте, ${userName}!` : 'Здравствуйте!';
+    const htmlGreeting = greeting.replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]!);
 
     // Красивый адаптивный HTML шаблон письма
     const html = `
@@ -91,7 +92,7 @@ export class MailService {
           <tr>
             <td style="padding: 32px;">
               <p style="margin: 0 0 16px 0; font-size: 15px; line-height: 1.5; color: #e4e4e7;">
-                ${greeting}
+                ${htmlGreeting}
               </p>
               <p style="margin: 0 0 24px 0; font-size: 14px; line-height: 1.5; color: #a1a1aa;">
                 Спасибо за регистрацию на платформе BeRanked. Чтобы завершить создание аккаунта и защитить ваши данные, введите этот 6-значный проверочный код:
@@ -131,8 +132,10 @@ export class MailService {
 
     const text = `${greeting}\n\nВаш 6-значный код подтверждения BeRanked: ${code}\n\nКод действителен 15 минут. Если вы не регистрировались, проигнорируйте это сообщение.`;
 
-    // Логируем в консоль для разработки
-    this.logger.log(`\n======================================================\n📧 [EMAIL VERIFICATION CODE]\n👤 To: ${to}\n🔢 CODE: ${code}\n⏳ Valid for 15 minutes\n======================================================\n`);
+    if (this.configService.get<string>('NODE_ENV') !== 'production' &&
+        this.configService.get<string>('AUTH_DEBUG_CODES') === 'true') {
+      this.logger.debug(`[Development OTP] ${to}: ${code}`);
+    }
 
     const resendApiKey = this.configService.get<string>('RESEND_API_KEY');
     let resendSent = false;
@@ -156,11 +159,10 @@ export class MailService {
         });
 
         if (res.ok) {
-          this.logger.log(`[MailService] Письмо с кодом ${code} успешно отправлено через Resend HTTPS API на ${to}`);
+          this.logger.log(`[MailService] Письмо подтверждения успешно отправлено через Resend HTTPS API на ${to}`);
           resendSent = true;
         } else {
-          const errData = await res.json().catch(() => ({}));
-          this.logger.error(`[MailService] Ошибка ответа Resend API:`, errData);
+          this.logger.error(`[MailService] Ошибка ответа Resend API: HTTP ${res.status}`);
         }
       } catch (err) {
         this.logger.error(`[MailService] Ошибка сетевого запроса Resend API:`, err);
@@ -180,7 +182,7 @@ export class MailService {
           text,
           html,
         });
-        this.logger.log(`[MailService] Письмо с кодом ${code} успешно отправлено на ${to} через SMTP`);
+        this.logger.log(`[MailService] Письмо подтверждения успешно отправлено на ${to} через SMTP`);
         return true;
       } catch (error) {
         this.logger.error(`[MailService] Ошибка отправки письма через SMTP на ${to}:`, error);
@@ -194,7 +196,7 @@ export class MailService {
       return false;
     }
 
-    this.logger.warn(`[MailService] Почта не была отправлена (режим разработки), флоу продолжается успешно, так как код выведен в консоль.`);
+    this.logger.warn(`[MailService] Почта не была отправлена (режим разработки), для локальной диагностики можно явно включить AUTH_DEBUG_CODES.`);
     return true;
   }
 }
