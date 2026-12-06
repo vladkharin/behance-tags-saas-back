@@ -1,4 +1,5 @@
 import { ScraperService } from './scraper.service';
+import { AnalysisStatus } from '@prisma/client';
 
 describe('Analysis outcomes and recovery', () => {
   let prisma: any;
@@ -51,8 +52,8 @@ describe('Analysis outcomes and recovery', () => {
     expect(JSON.stringify(details)).not.toContain('secret');
   });
 
-  function mockBrowser(fails: boolean) {
-    const page = { goto: jest.fn(), cookies: jest.fn().mockResolvedValue([{ name: 'bcp', value: 'test-cookie' }]),
+  function mockBrowser(fails: boolean, httpStatus = 200) {
+    const page = { goto: jest.fn().mockResolvedValue({ ok: () => httpStatus >= 200 && httpStatus < 300, status: () => httpStatus }), cookies: jest.fn().mockResolvedValue([{ name: 'bcp', value: 'test-cookie' }]),
       evaluate: jest.fn().mockImplementation(async (fn, ...args) => {
         // Execute the real browser callback against a malformed/valid GraphQL response.
         const previousFetch = global.fetch;
@@ -92,6 +93,39 @@ describe('Analysis outcomes and recovery', () => {
     expect(prisma.project.updateMany).toHaveBeenCalledWith(expect.objectContaining({ data: {
       lastAnalyzedAt: expect.any(Date), analysisStatus: 'IDLE', analysisError: null,
     } }));
+  });
+
+  it('does not treat an HTTP 403 challenge as a rank measurement', async () => {
+    jest.useFakeTimers();
+    const browser = mockBrowser(false, 403);
+    const analysis = service.analyzeProjectPositions('p1');
+    await jest.runAllTimersAsync();
+    await analysis;
+    expect((service as any).fetchProjectStats).not.toHaveBeenCalled();
+    expect(prisma.user.updateMany).not.toHaveBeenCalled();
+    expect(prisma.tagPositionHistory.create).not.toHaveBeenCalled();
+    expect(browser.close).toHaveBeenCalledTimes(3);
+    expect(prisma.project.update).toHaveBeenLastCalledWith(expect.objectContaining({ data: expect.objectContaining({ analysisStatus: AnalysisStatus.FAILED }) }));
+  });
+
+  it('does not activate or charge unrequested native tags discovered during an analysis', async () => {
+    jest.useFakeTimers();
+    mockBrowser(false);
+    (service as any).fetchProjectStats.mockResolvedValue({ id: '123', name: 'Updated', tags: [{ title: 'new native tag' }], stats: {} });
+    const analysis = service.analyzeProjectPositions('p1');
+    await jest.runAllTimersAsync();
+    await analysis;
+    expect(prisma.tag.upsert).toHaveBeenCalledTimes(1);
+    expect(prisma.tag.upsert).toHaveBeenCalledWith(expect.objectContaining({ where: { name: 'design' } }));
+    expect(prisma.projectTag.upsert).toHaveBeenCalledTimes(1);
+    expect(prisma.user.updateMany).toHaveBeenCalledWith(expect.objectContaining({ data: { tagBalance: { decrement: 1 } } }));
+    expect(prisma.project.update).not.toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ title: 'Updated' }) }));
+  });
+
+  it('queues one billable tag for differently formatted copies', async () => {
+    prisma.project.findFirst.mockResolvedValue({ ...project(), user: { plan: 'PRO_STREAM', tagBalance: 1 } });
+    await expect(service.queueProjectAnalysis('p1', 'u1', ['# design', ' DESIGN '])).resolves.toMatchObject({ success: true });
+    expect(queue.add).toHaveBeenCalledWith('analyze-project', expect.objectContaining({ tags: ['design'] }), expect.anything());
   });
 
   it('does not charge a successfully completed job again after restart', async () => {

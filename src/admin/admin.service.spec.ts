@@ -30,13 +30,10 @@ describe('AdminService', () => {
     };
 
     prisma.$queryRaw = jest.fn();
-    prisma.$transaction = jest.fn(callback => callback(prisma));
+    prisma.$transaction = jest.fn((callback) => callback(prisma));
 
     const module: TestingModule = await Test.createTestingModule({
-      providers: [
-        AdminService,
-        { provide: PrismaService, useValue: prisma },
-      ],
+      providers: [AdminService, { provide: PrismaService, useValue: prisma }],
     }).compile();
 
     service = module.get<AdminService>(AdminService);
@@ -50,17 +47,18 @@ describe('AdminService', () => {
     it('aggregates user counts and financial metrics', async () => {
       prisma.user.count
         .mockResolvedValueOnce(150) // total
-        .mockResolvedValueOnce(5)   // today
-        .mockResolvedValueOnce(25)  // 7d
-        .mockResolvedValueOnce(80)  // 30d
+        .mockResolvedValueOnce(5) // today
+        .mockResolvedValueOnce(25) // 7d
+        .mockResolvedValueOnce(80) // 30d
         .mockResolvedValueOnce(120) // free
-        .mockResolvedValueOnce(20)  // daily
+        .mockResolvedValueOnce(20) // daily
         .mockResolvedValueOnce(10); // pro
 
       prisma.payment.findMany.mockResolvedValue([
         { amount: 890, currency: 'RUB', createdAt: new Date() },
         { amount: 390, currency: 'RUB', createdAt: new Date() },
         { amount: 8.99, currency: 'USD', createdAt: new Date() },
+        { amount: 7.99, currency: 'EUR', createdAt: new Date() },
       ]);
 
       const summary = await service.getSummary();
@@ -70,6 +68,13 @@ describe('AdminService', () => {
       expect(summary.users.plans.PRO_STREAM).toBe(10);
       expect(summary.finance.totalRevenueRub).toBe(1280);
       expect(summary.finance.totalRevenueUsd).toBe(8.99);
+      expect(summary.finance.totalRevenueEur).toBe(7.99);
+      expect(
+        summary.chartTimeline.reduce((sum, day) => sum + day.revenueRub, 0),
+      ).toBe(1280);
+      expect(
+        summary.chartTimeline.reduce((sum, day) => sum + day.revenueEur, 0),
+      ).toBe(7.99);
     });
   });
 
@@ -88,13 +93,29 @@ describe('AdminService', () => {
           updatedAt: new Date(),
           _count: { projects: 2, payments: 1 },
           projects: [
-            { id: 'p-1', title: 'Branding', views: 100, appreciations: 20, lastAnalyzedAt: new Date('2026-09-10') },
-            { id: 'p-2', title: 'UI Kit', views: 300, appreciations: 50, lastAnalyzedAt: new Date('2026-09-15') },
+            {
+              id: 'p-1',
+              title: 'Branding',
+              views: 100,
+              appreciations: 20,
+              lastAnalyzedAt: new Date('2026-09-10'),
+            },
+            {
+              id: 'p-2',
+              title: 'UI Kit',
+              views: 300,
+              appreciations: 50,
+              lastAnalyzedAt: new Date('2026-09-15'),
+            },
           ],
         },
       ]);
 
-      const result = await service.getUsers({ page: 1, limit: 10, search: 'designer' });
+      const result = await service.getUsers({
+        page: 1,
+        limit: 10,
+        search: 'designer',
+      });
 
       expect(result.total).toBe(1);
       expect(result.items.length).toBe(1);
@@ -153,6 +174,12 @@ describe('AdminService', () => {
 
       expect(prisma.user.update).toHaveBeenCalledWith({
         where: { id: 'u-1' },
+        select: expect.objectContaining({
+          id: true,
+          email: true,
+          plan: true,
+          tagBalance: true,
+        }),
         data: {
           plan: 'PRO_STREAM',
           planExpiresAt: new Date(dateStr),
@@ -178,6 +205,12 @@ describe('AdminService', () => {
 
       expect(prisma.user.update).toHaveBeenCalledWith({
         where: { id: 'u-1' },
+        select: expect.objectContaining({
+          id: true,
+          email: true,
+          plan: true,
+          tagBalance: true,
+        }),
         data: { tagBalance: 500 },
       });
     });
@@ -186,10 +219,19 @@ describe('AdminService', () => {
       prisma.user.findUnique.mockResolvedValue({ id: 'u-1', tagBalance: 100 });
       prisma.user.update.mockResolvedValue({ id: 'u-1', tagBalance: 300 });
 
-      await service.adjustUserBalance('u-1', { amount: 200, mode: 'INCREMENT' });
+      await service.adjustUserBalance('u-1', {
+        amount: 200,
+        mode: 'INCREMENT',
+      });
 
       expect(prisma.user.update).toHaveBeenCalledWith({
         where: { id: 'u-1' },
+        select: expect.objectContaining({
+          id: true,
+          email: true,
+          plan: true,
+          tagBalance: true,
+        }),
         data: { tagBalance: 300 },
       });
     });
@@ -198,14 +240,50 @@ describe('AdminService', () => {
       prisma.user.findUnique.mockResolvedValue({ id: 'u-1', tagBalance: 50 });
       prisma.user.update.mockResolvedValue({ id: 'u-1', tagBalance: 0 });
 
-      await service.adjustUserBalance('u-1', { amount: 100, mode: 'DECREMENT' });
+      await service.adjustUserBalance('u-1', {
+        amount: 100,
+        mode: 'DECREMENT',
+      });
 
       expect(prisma.user.update).toHaveBeenCalledWith({
         where: { id: 'u-1' },
+        select: expect.objectContaining({
+          id: true,
+          email: true,
+          plan: true,
+          tagBalance: true,
+        }),
         data: { tagBalance: 0 },
       });
     });
   });
+
+  it('only projects public user fields from admin mutations', async () => {
+    prisma.user.findUnique.mockResolvedValue({
+      id: 'u-1',
+      plan: 'FREE',
+      tagBalance: 1,
+    });
+    prisma.user.update.mockResolvedValue({ id: 'u-1' });
+    await service.updateUserPlan('u-1', { plan: 'FREE' as any });
+    await service.adjustUserBalance('u-1', { mode: 'SET', amount: 1 });
+    for (const [query] of prisma.user.update.mock.calls) {
+      expect(query.select).toBeDefined();
+      expect(query.select).not.toHaveProperty('passwordHash');
+      expect(query.select).not.toHaveProperty('verificationCode');
+      expect(query.select).not.toHaveProperty('verificationCodeExpires');
+    }
+  });
+
+  it.each([NaN, -1, 0, 1.5, 101])(
+    'rejects invalid activity limit %s before querying the database',
+    async (limit) => {
+      await expect(service.getActivityFeed(limit)).rejects.toThrow(
+        'limit должен',
+      );
+      expect(prisma.user.findMany).not.toHaveBeenCalled();
+    },
+  );
 
   describe('getPayments', () => {
     it('returns filtered and paginated payments list', async () => {
@@ -238,13 +316,34 @@ describe('AdminService', () => {
     it('combines and sorts user, project, and payment events by date descending', async () => {
       const now = Date.now();
       prisma.user.findMany.mockResolvedValue([
-        { id: 'u-1', email: 'registered@test.com', plan: 'FREE', createdAt: new Date(now - 10000) },
+        {
+          id: 'u-1',
+          email: 'registered@test.com',
+          plan: 'FREE',
+          createdAt: new Date(now - 10000),
+        },
       ]);
       prisma.project.findMany.mockResolvedValue([
-        { id: 'p-1', title: 'New Portfolio', url: 'https://behance.net/gallery/1', createdAt: new Date(now - 5000), user: { email: 'author@test.com' } },
+        {
+          id: 'p-1',
+          title: 'New Portfolio',
+          url: 'https://behance.net/gallery/1',
+          createdAt: new Date(now - 5000),
+          user: { email: 'author@test.com' },
+        },
       ]);
       prisma.payment.findMany.mockResolvedValue([
-        { id: 'pay-1', amount: 890, currency: 'RUB', status: 'SUCCESS', type: 'PLAN', targetName: 'PRO_STREAM', provider: 'ROBOKASSA', createdAt: new Date(now), user: { email: 'buyer@test.com' } },
+        {
+          id: 'pay-1',
+          amount: 890,
+          currency: 'RUB',
+          status: 'SUCCESS',
+          type: 'PLAN',
+          targetName: 'PRO_STREAM',
+          provider: 'ROBOKASSA',
+          createdAt: new Date(now),
+          user: { email: 'buyer@test.com' },
+        },
       ]);
 
       const feed = await service.getActivityFeed(10);

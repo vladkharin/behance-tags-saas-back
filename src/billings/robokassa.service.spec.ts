@@ -31,6 +31,21 @@ describe('RobokassaService', () => {
   });
 
   describe('Signature Verification', () => {
+    it('does not generate a payment URL without configured credentials', () => {
+      config.get.mockReturnValue(undefined);
+      expect(() =>
+        service.generatePaymentUrl('user-1', 390, 1, 'Plan'),
+      ).toThrow('Оплата временно недоступна');
+    });
+    it('rejects invoice creation when callback password is missing', () => {
+      const configured = config.get.getMockImplementation();
+      config.get.mockImplementation((key: string) =>
+        key === 'ROBO_PASSWORD_2' ? undefined : configured(key),
+      );
+      expect(() =>
+        service.generatePaymentUrl('user-1', 390, 1, 'Plan'),
+      ).toThrow('Оплата временно недоступна');
+    });
     it('verifies valid Robokassa signature using timingSafeEqual', () => {
       const amount = '890';
       const invId = '123';

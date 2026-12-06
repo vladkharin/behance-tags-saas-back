@@ -3,7 +3,7 @@ import { ScraperService } from './scraper.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { ConfigService } from '@nestjs/config';
 import { BadRequestException } from '@nestjs/common';
-import { Plan } from '@prisma/client';
+import { Plan, Prisma } from '@prisma/client';
 
 describe('Project Limits & Plan Constraints', () => {
   let service: ScraperService;
@@ -106,6 +106,21 @@ describe('Project Limits & Plan Constraints', () => {
 
       expect(result).toBeDefined();
       expect(queue.add).toHaveBeenCalled();
+    });
+
+    it('rejects free-plan custom tags before creating or queueing a project', async () => {
+      prisma.user.findUnique.mockResolvedValue({ id: 'user-free', plan: Plan.FREE });
+      await expect(service.queueImportCase('https://www.behance.net/gallery/9999/Case', 'user-free', ['custom tag']))
+        .rejects.toThrow('Кастомные теги');
+      expect(prisma.project.create).not.toHaveBeenCalled();
+      expect(queue.add).not.toHaveBeenCalled();
+    });
+
+    it('reports a concurrent unique-ID import conflict without changing ownership', async () => {
+      prisma.$transaction.mockRejectedValue(new Prisma.PrismaClientKnownRequestError('Duplicate ID', { code: 'P2002', clientVersion: 'test' }));
+      await expect(service.queueImportCase('https://www.behance.net/gallery/9999/Case', 'user-free'))
+        .rejects.toMatchObject({ status: 409 });
+      expect(queue.add).not.toHaveBeenCalled();
     });
 
     it('throws BadRequestException if project is already owned by another user', async () => {

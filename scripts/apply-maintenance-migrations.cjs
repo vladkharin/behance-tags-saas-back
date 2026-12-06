@@ -10,6 +10,7 @@ const repairs = [
   '20261206071000_analysis_outcomes',
   '20261206072000_project_tag_active',
   '20261206210000_product_events',
+  '20261207000000_auth_schema_baseline',
 ];
 const prisma = new PrismaClient();
 async function apply() {
@@ -17,6 +18,7 @@ async function apply() {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(612060700)`;
     await tx.$executeRawUnsafe(`CREATE TABLE IF NOT EXISTS "_BeRankedMaintenanceMigration" (
       name TEXT PRIMARY KEY, checksum TEXT NOT NULL, "appliedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP)`);
+    const [ledger] = await tx.$queryRaw`SELECT to_regclass('_prisma_migrations') IS NOT NULL AS present`;
     for (const name of repairs) {
       const sql = readFileSync(join(__dirname, '..', 'prisma', 'migrations', name, 'migration.sql'), 'utf8');
       const checksum = createHash('sha256').update(sql).digest('hex');
@@ -25,8 +27,18 @@ async function apply() {
         if (existing[0].checksum !== checksum) throw new Error('Migration checksum changed');
         continue;
       }
-      for (const statement of sql.split(';').map(value => value.trim()).filter(Boolean)) {
-        await tx.$executeRawUnsafe(statement);
+      // Fresh installations use Prisma's ledger. Do not replay its completed DDL
+      // or historical data repairs merely because the legacy ledger is absent.
+      const appliedByPrisma = ledger.present
+        ? await tx.$queryRaw`SELECT checksum FROM "_prisma_migrations" WHERE migration_name = ${name} AND finished_at IS NOT NULL AND rolled_back_at IS NULL`
+        : [];
+      if (appliedByPrisma.some(record => record.checksum !== checksum)) {
+        throw new Error('Prisma migration checksum changed');
+      }
+      if (!appliedByPrisma.length) {
+        for (const statement of sql.split(';').map(value => value.trim()).filter(Boolean)) {
+          await tx.$executeRawUnsafe(statement);
+        }
       }
       await tx.$executeRaw`INSERT INTO "_BeRankedMaintenanceMigration" (name, checksum) VALUES (${name}, ${checksum})`;
       console.log(`Applied maintenance migration: ${name}`);

@@ -70,16 +70,25 @@ export class BillingController {
         status: 'PENDING',
       },
     });
-    if (currency === 'RUB')
-      return {
-        url: this.robokassa.generatePaymentUrl(
-          user.id,
-          payment.amount,
-          payment.orderNumber,
-          config.label,
-          user.email,
-        ),
-      };
+    if (currency === 'RUB') {
+      try {
+        return {
+          url: this.robokassa.generatePaymentUrl(
+            user.id,
+            payment.amount,
+            payment.orderNumber,
+            config.label,
+            user.email,
+          ),
+        };
+      } catch (error) {
+        await this.prisma.payment.update({
+          where: { id: payment.id },
+          data: { status: 'FAILED' },
+        });
+        throw error;
+      }
+    }
     try {
       const invoice = await this.lavatop.createInvoice(
         user.email,
@@ -140,7 +149,17 @@ export class BillingController {
           });
         return;
       }
-      await tx.productEvent.createMany({ data: [{ name: 'PAYMENT_COMPLETED', userId: payment.userId, entityId: payment.id, dedupeKey: `payment:${payment.id}` }], skipDuplicates: true });
+      await tx.productEvent.createMany({
+        data: [
+          {
+            name: 'PAYMENT_COMPLETED',
+            userId: payment.userId,
+            entityId: payment.id,
+            dedupeKey: `payment:${payment.id}`,
+          },
+        ],
+        skipDuplicates: true,
+      });
       await tx.user.update({
         where: { id: payment.userId },
         data: {
