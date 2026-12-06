@@ -57,6 +57,7 @@ describe('ScraperProcessor', () => {
       'p-2',
       ['branding', 'design'],
       undefined,
+      false,
     );
   });
 

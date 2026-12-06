@@ -1,33 +1,24 @@
-import { Controller, Get, ServiceUnavailableException } from '@nestjs/common';
-import { HealthCheck, HealthCheckService } from '@nestjs/terminus';
-import { PrismaService } from '../prisma/prisma.service';
-
-@Controller('health')
+import {
+  Controller,
+  Get,
+  ServiceUnavailableException,
+  UseGuards,
+} from '@nestjs/common';
+import { OperationsService, bounded } from './operations.service';
+import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { AdminGuard } from '../admin/guards/admin.guard';
+@Controller()
 export class HealthController {
-  constructor(
-    private health: HealthCheckService,
-    private prisma: PrismaService,
-  ) {}
-
-  @Get()
-  @HealthCheck()
+  constructor(private operations: OperationsService) {}
+  @Get('health')
   async check() {
-    let dbStatus = 'down';
-    try {
-      await this.prisma.$queryRaw`SELECT 1`;
-      dbStatus = 'up';
-    } catch {
-      dbStatus = 'down';
-    }
-
-    const result = {
-      status: dbStatus === 'up' ? 'ok' : 'error',
-      timestamp: new Date().toISOString(),
-      services: {
-        database: dbStatus,
-      },
-    };
-    if (dbStatus !== 'up') throw new ServiceUnavailableException(result);
+    const result = await this.operations.readiness();
+    if (result.status !== 'ok') throw new ServiceUnavailableException(result);
     return result;
+  }
+  @Get('admin/operations')
+  @UseGuards(JwtAuthGuard, AdminGuard)
+  details() {
+    return bounded(this.operations.details(), 6000);
   }
 }

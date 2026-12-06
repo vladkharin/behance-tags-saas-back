@@ -9,6 +9,7 @@ const repairs = [
   '20261206070000_payment_payer_email',
   '20261206071000_analysis_outcomes',
   '20261206072000_project_tag_active',
+  '20261206210000_product_events',
 ];
 const prisma = new PrismaClient();
 async function apply() {

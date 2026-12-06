@@ -140,6 +140,7 @@ export class BillingController {
           });
         return;
       }
+      await tx.productEvent.createMany({ data: [{ name: 'PAYMENT_COMPLETED', userId: payment.userId, entityId: payment.id, dedupeKey: `payment:${payment.id}` }], skipDuplicates: true });
       await tx.user.update({
         where: { id: payment.userId },
         data: {

@@ -31,6 +31,7 @@ export class ScraperProcessor extends WorkerHost {
           projectId,
           tags,
           job.timestamp,
+          job.data.initiatedByUser === true,
         );
       }
 

@@ -1,3 +1,5 @@
+import { Optional } from '@nestjs/common';
+import { EventsService } from '../events/events.service';
 import {
   BadRequestException,
   Injectable,
@@ -109,6 +111,7 @@ export class ScraperService implements OnApplicationBootstrap {
     private readonly prisma: PrismaService,
     private readonly configService: ConfigService,
     @InjectQueue('scraper-queue') private readonly scraperQueue: Queue,
+    @Optional() private readonly events?: EventsService,
   ) {}
 
   async onApplicationBootstrap() {
@@ -370,13 +373,14 @@ export class ScraperService implements OnApplicationBootstrap {
         where: { id: projectId },
         data: { analysisStatus: AnalysisStatus.FAILED, analysisError: 'Не удалось импортировать проект. Повторите импорт.' },
       });
+      await this.events?.record('SCAN_FAILED', userId, projectId, 'import', `import-failed:${projectId}:${Date.now()}`);
       this.logger.error(
         `[Import Fatal] Не удалось импортировать проект ${projectId} после ${this.MAX_RETRIES} попыток`,
       );
     }
   }
 
-  async analyzeProjectPositions(projectId: string, customTags?: string[], queuedAt = Date.now()) {
+  async analyzeProjectPositions(projectId: string, customTags?: string[], queuedAt = Date.now(), initiatedByUser = false) {
     this.logger.log(`[Analyze] >>> СТАРТ: ${projectId}`);
     const project = await this.prisma.project.findUnique({
       where: { id: projectId },
@@ -513,6 +517,7 @@ export class ScraperService implements OnApplicationBootstrap {
               data: { tagBalance: { decrement: cost } },
             });
             if (charged.count !== 1) throw new BadRequestException('Недостаточно проверок');
+            await tx.productEvent.createMany({ data: [{ name: 'SCAN_COMPLETED', userId: project.userId, entityId: projectId, source: initiatedByUser ? 'user' : 'scheduled', dedupeKey: `scan:${projectId}:${queuedAt}` }], skipDuplicates: true });
             for (const result of results) {
               const tagRec = await tx.tag.upsert({ where: { name: result.name }, update: {}, create: { name: result.name } });
               await tx.projectTag.upsert({
@@ -539,6 +544,7 @@ export class ScraperService implements OnApplicationBootstrap {
         analysisStatus: success ? AnalysisStatus.IDLE : AnalysisStatus.FAILED,
         analysisError: success ? null : 'Не удалось получить данные Behance. Проверки не списаны. Повторите позже.',
       } });
+      if (!success) await this.events?.record('SCAN_FAILED', project.userId, projectId, 'analysis', `scan-failed:${projectId}:${queuedAt}`);
     }
   }
 
@@ -566,7 +572,7 @@ export class ScraperService implements OnApplicationBootstrap {
     });
     if (!claimed.count) return { success: true, message: 'Проект уже в очереди' };
     try {
-      await this.scraperQueue.add('analyze-project', { projectId, tags },
+      await this.scraperQueue.add('analyze-project', { projectId, tags, initiatedByUser: !!userId },
         { jobId: `analyze-${projectId}-${Date.now()}`, removeOnComplete: true, removeOnFail: 50 });
     } catch (error) {
       await this.prisma.project.update({ where: { id: projectId }, data: {
@@ -603,6 +609,7 @@ export class ScraperService implements OnApplicationBootstrap {
       const project = existing
         ? await tx.project.update({ where: { id: existing.id }, data })
         : await tx.project.create({ data: { ...data, behanceId, userId, title: 'Importing...' } });
+      if (!existing) await tx.productEvent.createMany({ data: [{ name: 'PROJECT_ADDED', userId, entityId: project.id, dedupeKey: `project:${project.id}` }], skipDuplicates: true });
       return { project, enqueue: true };
     });
     if (result.enqueue) {

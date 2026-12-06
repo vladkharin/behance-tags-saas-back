@@ -1,3 +1,5 @@
+import { Optional } from '@nestjs/common';
+import { EventsService } from '../events/events.service';
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import * as nodemailer from 'nodemailer';
@@ -8,7 +10,7 @@ export class MailService {
   private transporter: nodemailer.Transporter | null = null;
   private readonly isConfigured: boolean = false;
 
-  constructor(private configService: ConfigService) {
+  constructor(private configService: ConfigService, @Optional() private events?: EventsService) {
     const host = this.configService.get<string>('SMTP_HOST');
     const port = this.configService.get<number>('SMTP_PORT');
     const user = this.configService.get<string>('SMTP_USER');
@@ -145,6 +147,7 @@ export class MailService {
       try {
         const res = await fetch('https://api.resend.com/emails', {
           method: 'POST',
+          signal: AbortSignal.timeout(10000),
           headers: {
             Authorization: `Bearer ${resendApiKey}`,
             'Content-Type': 'application/json',
@@ -152,20 +155,22 @@ export class MailService {
           body: JSON.stringify({
             from: resendFrom,
             to: [to],
-            subject: `Код подтверждения: ${code} — BeRanked`,
+            subject: 'Код подтверждения BeRanked',
             html,
             text,
           }),
         });
 
-        if (res.ok) {
-          this.logger.log(`[MailService] Письмо подтверждения успешно отправлено через Resend HTTPS API на ${to}`);
+        const accepted = res.ok ? await res.json() as {id?: string} : null;
+        if (accepted && typeof accepted.id === 'string' && accepted.id.length > 0) {
+          await this.events?.record('MAIL_ACCEPTED', undefined, undefined, 'resend');
+          this.logger.log('[MailService] Verification email accepted by Resend');
           resendSent = true;
         } else {
           this.logger.error(`[MailService] Ошибка ответа Resend API: HTTP ${res.status}`);
         }
-      } catch (err) {
-        this.logger.error(`[MailService] Ошибка сетевого запроса Resend API:`, err);
+      } catch {
+        this.logger.error('[MailService] Resend request failed or timed out');
       }
     }
 
@@ -178,21 +183,24 @@ export class MailService {
         await this.transporter.sendMail({
           from,
           to,
-          subject: `Код подтверждения: ${code} — BeRanked`,
+          subject: 'Код подтверждения BeRanked',
           text,
           html,
         });
-        this.logger.log(`[MailService] Письмо подтверждения успешно отправлено на ${to} через SMTP`);
+        await this.events?.record('MAIL_ACCEPTED', undefined, undefined, 'smtp');
+        this.logger.log('[MailService] Verification email accepted by SMTP');
         return true;
       } catch (error) {
-        this.logger.error(`[MailService] Ошибка отправки письма через SMTP на ${to}:`, error);
+        await this.events?.record('MAIL_FAILED', undefined, undefined, 'all-providers');
+        this.logger.error('[MailService] Verification email delivery failed');
         return false;
       }
     }
 
     const isProduction = this.configService.get<string>('NODE_ENV') === 'production';
     if (isProduction) {
-      this.logger.error(`[MailService] Не удалось отправить письмо на ${to}: все почтовые сервисы дали сбой или не настроены`);
+      await this.events?.record('MAIL_FAILED', undefined, undefined, 'all-providers');
+      this.logger.error('[MailService] No mail provider accepted the verification email');
       return false;
     }
 
