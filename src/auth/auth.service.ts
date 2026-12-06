@@ -1,3 +1,5 @@
+import { Optional } from '@nestjs/common';
+import { EventsService } from '../events/events.service';
 import {
   BadRequestException,
   ConflictException,
@@ -22,6 +24,7 @@ export class AuthService {
     private jwtService: JwtService,
     private configService: ConfigService,
     private mailService: MailService,
+    @Optional() private events?: EventsService,
   ) {}
 
   checkIsAdmin(email: string): boolean {
@@ -42,7 +45,9 @@ export class AuthService {
 
   private async sendCode(email: string, code: string, name?: string | null) {
     if (!await this.mailService.sendVerificationCode(email, code, name || undefined)) {
-      throw new ServiceUnavailableException('Не удалось отправить код. Попробуйте позже.');
+      // Clear only this failed code, never a newer concurrent request.
+      await this.prisma.user.updateMany({ where: { email, isEmailVerified: false, verificationCode: code }, data: { verificationCode: null, verificationCodeExpires: null } });
+      throw new ServiceUnavailableException('Не удалось отправить код. Попробуйте ещё раз.');
     }
   }
 
@@ -93,6 +98,7 @@ export class AuthService {
       },
     });
 
+    await this.events?.record('REGISTERED', user.id, user.id, dto.acquisitionSource || 'unknown', undefined, dto.visitorId);
     await this.sendCode(user.email, code, user.name);
 
     return {
@@ -144,6 +150,7 @@ export class AuthService {
     if (consumed.count !== 1) {
       throw new BadRequestException('Код уже использован или срок его действия истёк.');
     }
+    await this.events?.record('EMAIL_VERIFIED', user.id, user.id);
     return this.generateToken(user.id, user.email);
   }
 
@@ -210,7 +217,10 @@ export class AuthService {
 
     // Проверка верификации почты
     if (!user.isEmailVerified) {
-      // Генерируем и отправляем свежий код для удобства входа
+      // Reuse a recently accepted code; repeated login must not invalidate it.
+      if (user.verificationCode && user.verificationCodeExpires && user.verificationCodeExpires.getTime() > Date.now() + 14 * 60000) {
+        throw new ForbiddenException({ statusCode: 403, error: 'REQUIRES_VERIFICATION', requiresVerification: true, email: user.email, message: 'Введите код из недавно отправленного письма.' });
+      }
       const code = this.generateOtpCode();
       const expiresAt = new Date(Date.now() + 15 * 60 * 1000);
 

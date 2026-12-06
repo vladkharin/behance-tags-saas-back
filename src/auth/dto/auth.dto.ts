@@ -5,9 +5,14 @@ import {
   IsString,
   MinLength,
   Matches,
+  IsUUID,
+  IsIn,
 } from 'class-validator';
 
 export class RegisterDto {
+  @IsOptional() @IsUUID() visitorId?: string;
+  @IsOptional() @IsIn(['direct', 'google', 'yandex', 'referral']) acquisitionSource?: string;
+
   @IsEmail({}, { message: 'Некорректный формат email' })
   @IsNotEmpty({ message: 'Email обязателен' })
   email!: string;

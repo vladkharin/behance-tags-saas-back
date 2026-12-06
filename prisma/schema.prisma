@@ -80,6 +80,7 @@ model User {
   verificationCodeExpires DateTime?
 
   payments Payment[] // История платежей пользователя
+  productEvents ProductEvent[]
 }
 
 model Project {
@@ -145,3 +146,18 @@ model TagPositionHistory {
   @@index([projectId, tagId, createdAt])
 }
 
+
+// First-party milestones only; never store OTPs, passwords, IPs or arbitrary payloads.
+model ProductEvent {
+  id String @id @default(uuid())
+  name String
+  userId String?
+  user User? @relation(fields: [userId], references: [id], onDelete: Cascade)
+  entityId String?
+  visitorId String?
+  source String @default("server")
+  dedupeKey String @unique
+  createdAt DateTime @default(now())
+  @@index([userId, name, createdAt])
+  @@index([name, createdAt])
+}

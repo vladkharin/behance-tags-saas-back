@@ -83,6 +83,7 @@ describe('AuthService', () => {
       mailService.sendVerificationCode.mockResolvedValue(false);
       await expect(service.register({ email: 'new@example.com', password: 'password' })).rejects.toThrow('Не удалось отправить код');
       expect(jwtService.sign).not.toHaveBeenCalled();
+      expect(prismaService.user.updateMany).toHaveBeenCalledWith(expect.objectContaining({where:expect.objectContaining({email:'new@example.com',isEmailVerified:false,verificationCode:expect.any(String)}),data:{verificationCode:null,verificationCodeExpires:null}}));
     });
     it('should register a new user and send verification email', async () => {
       prismaService.user.findUnique.mockResolvedValue(null);

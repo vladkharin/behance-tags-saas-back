@@ -9,7 +9,7 @@ describe('Analysis outcomes and recovery', () => {
     tags: [{ tag: { name: 'design' }, tagId: 't1', currentRank: 4 }] });
 
   beforeEach(() => {
-    prisma = {
+    prisma = { productEvent: { createMany: jest.fn() },
       project: { findUnique: jest.fn().mockResolvedValue(project()), findFirst: jest.fn().mockResolvedValue(project()),
         update: jest.fn(), updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
       user: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },

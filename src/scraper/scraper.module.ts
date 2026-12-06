@@ -44,7 +44,7 @@ import { BasicAuthMiddleware } from '../common/middleware/basic-auth.middleware'
   ],
   controllers: [ScraperController],
   providers: [ScraperService, ScraperProcessor],
-  exports: [ScraperService],
+  exports: [ScraperService, BullModule],
 })
 export class ScraperModule implements NestModule {
   configure(consumer: MiddlewareConsumer) {

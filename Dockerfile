@@ -22,7 +22,7 @@ RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
 COPY --from=builder /app/node_modules/.prisma ./node_modules/.prisma
 COPY --from=builder /app/dist ./dist
 COPY prisma ./prisma
-COPY scripts/apply-maintenance-migrations.cjs ./scripts/apply-maintenance-migrations.cjs
+COPY scripts/*.cjs ./scripts/
 RUN chown -R pptruser:pptruser /app
 EXPOSE 3000
 USER pptruser

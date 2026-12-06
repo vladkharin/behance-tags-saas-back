@@ -11,7 +11,7 @@ describe('Project Limits & Plan Constraints', () => {
   let queue: any;
 
   beforeEach(async () => {
-    prisma = {
+    prisma = { productEvent: { createMany: jest.fn() },
       project: {
         findUnique: jest.fn(),
         count: jest.fn(),

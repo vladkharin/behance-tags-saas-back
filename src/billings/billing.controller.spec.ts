@@ -8,7 +8,7 @@ describe('Billing ownership and idempotency', () => {
   const callback = { InvId: '23', OutSum: '390.000000', SignatureValue: 'valid', shp_userId: owner, EMail: 'payer@example.com' };
   const basic = 'Basic ' + Buffer.from('login:secret').toString('base64');
   beforeEach(() => {
-    prisma = { user: { findUnique: jest.fn().mockResolvedValue({ id: owner, email: 'owner@example.com', isEmailVerified: true }), update: jest.fn() },
+    prisma = { productEvent: { createMany: jest.fn() }, user: { findUnique: jest.fn().mockResolvedValue({ id: owner, email: 'owner@example.com', isEmailVerified: true }), update: jest.fn() },
       payment: { create: jest.fn().mockResolvedValue(order), findUnique: jest.fn().mockResolvedValue(order), update: jest.fn(), updateMany: jest.fn().mockResolvedValue({ count: 1 }) }, $transaction: jest.fn() };
     prisma.$transaction.mockImplementation((fn: any) => fn(prisma));
     robo = { generatePaymentUrl: jest.fn().mockReturnValue('https://auth.robokassa.ru/pay'), verifySignature: jest.fn().mockReturnValue(true) };
