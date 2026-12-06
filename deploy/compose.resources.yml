@@ -1,10 +1,12 @@
 # VPS budget: API + its database/queue = 2048 MiB; secondary database =
 # 192 MiB; all background services AND builds share at most 896 MiB.
 # About 780 MiB remains for this 3916 MiB host. Install the slice first.
+# Explicit 1 MiB swap allowances avoid zero-swap update ambiguity in Docker 28;
+# check-resources.py also checks the actual kernel memory.swap.max values.
 services:
   api:
     mem_limit: 1536m
-    memswap_limit: 1536m
+    memswap_limit: 1537m
     mem_reservation: 384m
     pids_limit: 256
     cpus: 1.5
@@ -18,7 +20,7 @@ services:
     oom_score_adj: -250
   redis:
     mem_limit: 128m
-    memswap_limit: 128m
+    memswap_limit: 129m
     mem_reservation: 32m
     pids_limit: 64
     cpus: 0.5
@@ -34,7 +36,7 @@ services:
   prisma-studio-proxy:
     cgroup_parent: background.slice
     mem_limit: 32m
-    memswap_limit: 32m
+    memswap_limit: 33m
     mem_reservation: 8m
     pids_limit: 32
     cpus: 0.25
