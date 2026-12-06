@@ -3,6 +3,7 @@ USER root
 WORKDIR /app
 ENV PUPPETEER_SKIP_DOWNLOAD=true
 COPY package.json package-lock.json ./
+COPY vendor ./vendor
 RUN npm ci --ignore-scripts
 COPY . .
 RUN npx prisma generate && npm run build
@@ -16,6 +17,7 @@ ENV NODE_ENV=production \
     XDG_CONFIG_HOME=/tmp/chrome-config \
     XDG_CACHE_HOME=/tmp/chrome-cache
 COPY package.json package-lock.json ./
+COPY vendor ./vendor
 RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
 COPY --from=builder /app/node_modules/.prisma ./node_modules/.prisma
 COPY --from=builder /app/dist ./dist
