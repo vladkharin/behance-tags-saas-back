@@ -1,73 +1,66 @@
-version: '3.8'
-
 services:
-  # База данных PostgreSQL (Защищена: доступ только локально/внутри сети)
   postgres:
     image: postgres:15-alpine
     container_name: behance_postgres
     restart: always
     environment:
-      POSTGRES_USER: vladharin
-      POSTGRES_PASSWORD: "2001"
-      POSTGRES_DB: behance_tags_db
+      POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:?Set POSTGRES_DB in .env}
     ports:
       - "127.0.0.1:5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
 
-  # Кэш и очереди Redis (Защищенный паролем и локальным интерфейсом)
   redis:
     image: redis:7-alpine
     container_name: behance_redis
     restart: always
-    # Устанавливаем пароль при запуске
-    command: ["redis-server", "--requirepass", "vladMatrixScraper777SafePassword"]
+    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}"]
     ports:
       - "127.0.0.1:6379:6379"
 
-  # Наш NestJS бэкенд (Защищенная очередь /admin/queues)
   api:
+    image: ${BERANKED_API_IMAGE:-behance-tags-saas-back-api}
     build:
       context: .
       dockerfile: Dockerfile
     container_name: behance_api
     restart: always
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     env_file:
       - .env
     environment:
       - PORT=3000
-      - DATABASE_URL=postgresql://vladharin:2001@postgres:5432/behance_tags_db?schema=public
+      - DATABASE_URL=${DOCKER_DATABASE_URL:?Set DOCKER_DATABASE_URL in .env}
       - REDIS_HOST=redis
       - REDIS_PORT=6379
-      - REDIS_PASSWORD=vladMatrixScraper777SafePassword
+      - REDIS_PASSWORD=${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}
     depends_on:
       - postgres
       - redis
 
-  # Внутренний сервис Prisma Studio (Работает во внутренней сети на порту 5554)
   prisma-studio:
-    image: behance-tags-saas-back-api 
+    image: ${BERANKED_API_IMAGE:-behance-tags-saas-back-api}
     container_name: behance_prisma_studio
     restart: always
     working_dir: /app
     environment:
-      - DATABASE_URL=postgresql://vladharin:2001@postgres:5432/behance_tags_db?schema=public
-    command: npx prisma studio --browser none --hostname 0.0.0.0 --port 5554
+      - DATABASE_URL=${DOCKER_DATABASE_URL:?Set DOCKER_DATABASE_URL in .env}
+    command: ["npx", "prisma", "studio", "--browser", "none", "--hostname", "0.0.0.0", "--port", "5554"]
     depends_on:
       - postgres
 
-  # Защищенный Nginx прокси Prisma Studio (Порт 5555 с HTTP Basic Auth)
   prisma-studio-proxy:
     image: nginx:alpine
     container_name: behance_prisma_studio_proxy
     restart: always
     ports:
-      - "5555:5555"
+      - "127.0.0.1:5555:5555"
     volumes:
-      - ./prisma-studio-nginx.conf:/etc/nginx/conf.d/default.conf
-      - ./prisma-studio-htpasswd:/etc/nginx/.htpasswd
+      - ./prisma-studio-nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ${STUDIO_HTPASSWD_FILE:?Set STUDIO_HTPASSWD_FILE in .env}:/etc/nginx/.htpasswd:ro
     depends_on:
       - prisma-studio
 

@@ -2,6 +2,7 @@ import { Optional } from '@nestjs/common';
 import { EventsService } from '../events/events.service';
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   Logger,
   NotFoundException,
@@ -12,11 +13,13 @@ import { ConfigService } from '@nestjs/config';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
 import puppeteer from 'puppeteer-extra';
+import type { Page } from 'puppeteer';
 import StealthPlugin from 'puppeteer-extra-plugin-stealth';
 import { randomUUID } from 'node:crypto';
-import { AnalysisStatus, Plan } from '@prisma/client';
+import { AnalysisStatus, Plan, Prisma } from '@prisma/client';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { subHours } from 'date-fns';
+import { normalizeTags } from './tag-normalization';
 
 puppeteer.use(StealthPlugin());
 
@@ -184,16 +187,19 @@ export class ScraperService implements OnApplicationBootstrap {
       args.push(`--proxy-server=http://${host}:${port}`);
     }
 
+    let browser: Awaited<ReturnType<typeof puppeteer.launch>> | undefined;
     try {
-      const browser = await puppeteer.launch({
+      browser = await puppeteer.launch({
         headless: true,
+        timeout: 30000,
+        protocolTimeout: 30000,
         ignoreDefaultArgs: ['--enable-automation'],
         args,
       });
       const page = await browser.newPage();
       page.setDefaultNavigationTimeout(45000);
 
-      // ЭКОНОМИЯ 99% ТРАФИКА: перехватываем и блокируем все тяжелые бинарные ресурсы
+      // Avoid downloading media while obtaining the public search session.
       await page.setRequestInterception(true);
       page.on('request', (req) => {
         const resourceType = req.resourceType();
@@ -205,7 +211,7 @@ export class ScraperService implements OnApplicationBootstrap {
             resourceType,
           )
         ) {
-          req.abort();
+          void req.abort().catch(() => undefined);
           return;
         }
 
@@ -221,11 +227,11 @@ export class ScraperService implements OnApplicationBootstrap {
           url.includes('demdex.net') ||
           url.includes('everesttech.net')
         ) {
-          req.abort();
+          void req.abort().catch(() => undefined);
           return;
         }
 
-        req.continue();
+        void req.continue().catch(() => undefined);
       });
 
       if (dynamicUser && pass) {
@@ -233,13 +239,43 @@ export class ScraperService implements OnApplicationBootstrap {
       }
       return { browser, page, sessionId };
     } catch (err) {
+      // A failure after launch (newPage/authentication) must not leak Chromium
+      // across retries while the caller still has no instance to close.
+      if (browser) await this.closeBrowser(browser);
       this.logger.error(`[Browser Launch Error] ${err.message}`);
       throw err;
     }
   }
 
+  private async openSearchPage(page: Page) {
+    const response = await page.goto('https://www.behance.net/search/projects', {
+      waitUntil: 'domcontentloaded',
+      timeout: 30000,
+    });
+    if (!response?.ok()) {
+      throw new Error(`Behance временно недоступен: HTTP ${response?.status() ?? 'no response'}`);
+    }
+  }
+
+  private async closeBrowser(browser: Awaited<ReturnType<typeof puppeteer.launch>>) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        browser.close(),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('Chromium close timed out')), 5000);
+        }),
+      ]);
+    } catch {
+      // Kill only the Chromium instance launched for this scan when CDP hangs.
+      try { browser.process?.()?.kill('SIGKILL'); } catch { /* Already exited. */ }
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
   private async fetchProjectStats(
-    page: any,
+    page: Page,
     behanceId: string,
     bcpToken: string,
   ) {
@@ -264,13 +300,43 @@ export class ScraperService implements OnApplicationBootstrap {
             'x-requested-with': 'XMLHttpRequest',
           },
           body: JSON.stringify({ query: GQL, variables: { projectId: id } }),
+          signal: AbortSignal.timeout(20000),
         });
         const json = await r.json();
-        return json.data?.project;
+        const project = json.data?.project;
+        if (!r.ok || json.errors?.length || !project || String(project.id) !== id || typeof project.name !== 'string') {
+          throw new Error('Behance не вернул корректные данные проекта');
+        }
+        return project;
       },
       behanceId,
       bcpToken,
     );
+  }
+
+  private async searchProjectIds(page: Page, tagName: string, bcp: string): Promise<string[]> {
+    return page.evaluate(async (term: string, bcpToken: string) => {
+      const query = `query Search($query: query) { search(query: $query, type: PROJECT, first: 100) { nodes { ... on Project { id } } } }`;
+      const response = await fetch('https://www.behance.net/v3/graphql', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json', 'x-adobe-app': 'behance',
+          'x-bcp': bcpToken, 'x-requested-with': 'XMLHttpRequest',
+        },
+        body: JSON.stringify({ query, variables: { query: term } }),
+        signal: AbortSignal.timeout(20000),
+      });
+      const json = (await response.json()) as {
+        errors?: unknown[];
+        data?: { search?: { nodes?: unknown } };
+      };
+      const nodes = json.data?.search?.nodes;
+      if (!response.ok || json.errors?.length || !Array.isArray(nodes) ||
+          nodes.some((node: unknown) => !node || typeof node !== 'object' || !('id' in node) || !/^\d+$/.test(String(node.id)))) {
+        throw new Error('Behance не вернул корректные результаты поиска');
+      }
+      return (nodes as Array<{ id: string | number }>).slice(0, 100).map((node) => String(node.id));
+    }, tagName, bcp);
   }
 
   async importCaseLogic(projectId: string, url: string, userId: string, tags?: string[]) {
@@ -288,10 +354,7 @@ export class ScraperService implements OnApplicationBootstrap {
       let instance: any = null;
       try {
         instance = await this.initBrowser();
-        await instance.page.goto('https://www.behance.net/search/projects', {
-          waitUntil: 'domcontentloaded',
-          timeout: 30000,
-        });
+        await this.openSearchPage(instance.page);
         await new Promise((r) => setTimeout(r, 2500));
         const cookies = await instance.page.cookies();
         let bcp = cookies.find((c: any) => c.name === 'bcp')?.value || '';
@@ -304,7 +367,7 @@ export class ScraperService implements OnApplicationBootstrap {
         if (!bcp) {
           throw new Error('Не удалось извлечь bcp токен из сессии Behance');
         }
-        this.logger.log(`[Import] ✅ bcp токен получен: ${bcp.substring(0, 10)}...`);
+        this.logger.log('[Import] Сессия Behance получена');
         const behanceIdFromUrl = url.match(/gallery\/([0-9]+)/)?.[1];
         if (!behanceIdFromUrl) throw new Error('ID кейса не найден в URL');
 
@@ -331,7 +394,8 @@ export class ScraperService implements OnApplicationBootstrap {
           });
           if (Array.isArray(data.tags)) {
             for (const t of data.tags) {
-              const name = t.title.trim().toLowerCase();
+              const name = normalizeTags([t.title])[0];
+              if (!name) continue;
               const tagRecord = await tx.tag.upsert({
                 where: { name },
                 update: {},
@@ -361,9 +425,7 @@ export class ScraperService implements OnApplicationBootstrap {
         await new Promise((r) => setTimeout(r, 3000 * attempt));
       } finally {
         if (instance?.browser) {
-          try {
-            await instance.browser.close();
-          } catch {}
+          await this.closeBrowser(instance.browser);
         }
       }
     }
@@ -391,8 +453,7 @@ export class ScraperService implements OnApplicationBootstrap {
     if (project.lastAnalyzedAt && project.lastAnalyzedAt.getTime() >= queuedAt) return;
 
     const dbTags = project.tags.map((pt) => pt.tag.name) || [];
-    const combinedTags = Array.from(new Set([...dbTags, ...(customTags || [])]
-      .map(t => String(t).replace('#', '').trim().toLowerCase()).filter(Boolean)));
+    const combinedTags = normalizeTags(dbTags, customTags || []);
     const cost = combinedTags.length;
     if (cost === 0 || project.user.tagBalance < cost) {
       await this.prisma.project.update({ where: { id: projectId }, data: {
@@ -414,10 +475,7 @@ export class ScraperService implements OnApplicationBootstrap {
           instance = await this.initBrowser();
 
           // 1. Инициализируем легкую сессию и забираем свежую статистику через GraphQL
-          await instance.page.goto('https://www.behance.net/search/projects', {
-            waitUntil: 'domcontentloaded',
-            timeout: 30000,
-          });
+          await this.openSearchPage(instance.page);
           await new Promise((r) => setTimeout(r, 3000));
 
           const cookies = await instance.page.cookies();
@@ -431,72 +489,20 @@ export class ScraperService implements OnApplicationBootstrap {
           if (!bcp) {
             throw new Error('Не удалось извлечь bcp токен из сессии Behance');
           }
-          this.logger.log(`[Analyze] ✅ bcp токен получен: ${bcp.substring(0, 10)}...`);
+          this.logger.log('[Analyze] Сессия Behance получена');
 
           const latestData = await this.fetchProjectStats(
             instance.page,
             project.behanceId,
             bcp,
           );
-          if (latestData) {
-            await this.prisma.project.update({
-              where: { id: projectId },
-              data: {
-                title: latestData.name || project.title,
-                views: latestData.stats?.views?.all || 0,
-                appreciations: latestData.stats?.appreciations?.all || 0,
-                comments: latestData.stats?.comments?.all || 0,
-              },
-            });
-
-            // Автоматически синхронизируем обновленные родные теги с Behance
-            if (Array.isArray(latestData.tags)) {
-              for (const t of latestData.tags) {
-                const name = t.title.trim().toLowerCase();
-                const tagRecord = await this.prisma.tag.upsert({
-                  where: { name },
-                  update: {},
-                  create: { name },
-                });
-                await this.prisma.projectTag.upsert({
-                  where: { projectId_tagId: { projectId, tagId: tagRecord.id } },
-                  update: {},
-                  create: { projectId, tagId: tagRecord.id },
-                });
-              }
-            }
-          }
+          // Keep the owner's tracked selection stable. New native tags are
+          // added by an explicit re-import, never as unmeasured active rows.
 
           const results: Array<{ name: string; rank: number }> = [];
           // 2. Проверяем позиции по каждому тегу
           for (const tagName of combinedTags) {
-            const searchData = await instance.page.evaluate(
-              async (term: string, bcpToken: string) => {
-                const GQL = `query Search($query: query) { search(query: $query, type: PROJECT, first: 100) { nodes { ... on Project { id } } } }`;
-                const r = await fetch('https://www.behance.net/v3/graphql', {
-                  method: 'POST',
-                  headers: {
-                    'Content-Type': 'application/json',
-                    'x-adobe-app': 'behance',
-                    'x-bcp': bcpToken,
-                    'x-requested-with': 'XMLHttpRequest',
-                  },
-                  body: JSON.stringify({
-                    query: GQL,
-                    variables: { query: term },
-                  }),
-                });
-                const json = await r.json();
-                if (!r.ok || json.errors?.length || !Array.isArray(json.data?.search?.nodes)) {
-                  throw new Error('Behance не вернул корректные результаты поиска');
-                }
-                return (
-                  json.data?.search?.nodes?.map((n: any) => String(n.id)) || []
-                );
-              },
-              tagName,
-              bcp,
-            );
+            const searchData = await this.searchProjectIds(instance.page, tagName, bcp);
 
             const rank =
               searchData.indexOf(project.behanceId) !== -1
@@ -509,7 +515,12 @@ export class ScraperService implements OnApplicationBootstrap {
             // A replayed BullMQ job must not charge or write measurements twice.
             const completed = await tx.project.updateMany({
               where: { id: projectId, OR: [{ lastAnalyzedAt: null }, { lastAnalyzedAt: { lt: new Date(queuedAt) } }] },
-              data: { lastAnalyzedAt: new Date(), analysisStatus: AnalysisStatus.IDLE, analysisError: null },
+              data: { lastAnalyzedAt: new Date(), analysisStatus: AnalysisStatus.IDLE, analysisError: null,
+                ...(latestData ? { title: latestData.name || project.title,
+                  views: latestData.stats?.views?.all ?? project.views,
+                  appreciations: latestData.stats?.appreciations?.all ?? project.appreciations,
+                  comments: latestData.stats?.comments?.all ?? project.comments } : {}),
+              },
             });
             if (completed.count !== 1) return;
             const charged = await tx.user.updateMany({
@@ -535,7 +546,7 @@ export class ScraperService implements OnApplicationBootstrap {
           await new Promise((r) => setTimeout(r, 4000 * attempt));
         } finally {
           if (instance?.browser) {
-            try { await instance.browser.close(); } catch {}
+            await this.closeBrowser(instance.browser);
           }
         }
       }
@@ -561,9 +572,9 @@ export class ScraperService implements OnApplicationBootstrap {
 
     const project = await this.prisma.project.findFirst({ where: whereClause, include: { user: true, tags: { where: { isActive: true }, include: { tag: true } } } });
     if (!project) throw new NotFoundException('Проект не найден');
-    const cost = new Set([...project.tags.map(pt => pt.tag.name), ...(tags || [])]
-      .map(t => t.trim().replace('#', '').toLowerCase()).filter(Boolean)).size;
-    if (tags?.length && project.user.plan === Plan.FREE) throw new BadRequestException('Кастомные теги доступны на платных тарифах');
+    const customTags = normalizeTags(tags || []);
+    const cost = normalizeTags(project.tags.map(pt => pt.tag.name), customTags).length;
+    if (customTags.length && project.user.plan === Plan.FREE) throw new BadRequestException('Кастомные теги доступны на платных тарифах');
     if (!cost) throw new BadRequestException('У проекта нет тегов. Повторите импорт.');
     if (project.user.tagBalance < cost) throw new BadRequestException(`Недостаточно проверок: нужно ${cost}, доступно ${project.user.tagBalance}`);
     const claimed = await this.prisma.project.updateMany({
@@ -572,7 +583,7 @@ export class ScraperService implements OnApplicationBootstrap {
     });
     if (!claimed.count) return { success: true, message: 'Проект уже в очереди' };
     try {
-      await this.scraperQueue.add('analyze-project', { projectId, tags, initiatedByUser: !!userId },
+      await this.scraperQueue.add('analyze-project', { projectId, tags: customTags.length ? customTags : undefined, initiatedByUser: !!userId },
         { jobId: `analyze-${projectId}-${Date.now()}`, removeOnComplete: true, removeOnFail: 50 });
     } catch (error) {
       await this.prisma.project.update({ where: { id: projectId }, data: {
@@ -585,6 +596,7 @@ export class ScraperService implements OnApplicationBootstrap {
   }
 
   async queueImportCase(url: string, userId: string, tags?: string[]) {
+    const customTags = normalizeTags(tags || []);
     let parsed: URL;
     try { parsed = new URL(url); } catch { throw new BadRequestException('Укажите ссылку на проект Behance'); }
     const behanceId = parsed.pathname.match(/^\/gallery\/(\d+)(?:\/|$)/)?.[1];
@@ -597,6 +609,7 @@ export class ScraperService implements OnApplicationBootstrap {
       await tx.$queryRaw`SELECT id FROM "User" WHERE id = ${userId} FOR UPDATE`;
       const user = await tx.user.findUnique({ where: { id: userId } });
       if (!user) throw new NotFoundException('Пользователь не найден');
+      if (customTags.length && user.plan === Plan.FREE) throw new BadRequestException('Кастомные теги доступны на платных тарифах');
       const existing = await tx.project.findUnique({ where: { behanceId } });
       if (existing && existing.userId !== userId) throw new BadRequestException('Этот кейс уже импортирован другим пользователем');
       if (existing && [AnalysisStatus.PENDING, AnalysisStatus.PROCESSING].includes(existing.analysisStatus as any)) return { project: existing, enqueue: false };
@@ -611,10 +624,17 @@ export class ScraperService implements OnApplicationBootstrap {
         : await tx.project.create({ data: { ...data, behanceId, userId, title: 'Importing...' } });
       if (!existing) await tx.productEvent.createMany({ data: [{ name: 'PROJECT_ADDED', userId, entityId: project.id, dedupeKey: `project:${project.id}` }], skipDuplicates: true });
       return { project, enqueue: true };
+    }).catch((error: unknown) => {
+      // Different owners lock different User rows. The unique Behance ID still
+      // wins a concurrent import; report a conflict without changing its owner.
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+        throw new ConflictException('Этот кейс уже импортирован. Обновите список проектов.');
+      }
+      throw error;
     });
     if (result.enqueue) {
       try {
-        await this.scraperQueue.add('import-project', { projectId: result.project.id, url: canonicalUrl, userId, tags },
+        await this.scraperQueue.add('import-project', { projectId: result.project.id, url: canonicalUrl, userId, tags: customTags.length ? customTags : undefined },
           { jobId: `import-${result.project.id}-${Date.now()}`, removeOnComplete: true, removeOnFail: 50 });
       } catch {
         await this.prisma.project.update({ where: { id: result.project.id }, data: {
@@ -627,7 +647,7 @@ export class ScraperService implements OnApplicationBootstrap {
   }
 
   async getSingleProjectAnalytics(projectId: string, userId: string) {
-    if (projectId === DEMO_PROJECT_ID || projectId === 'demo' || projectId.includes('demo')) {
+    if (projectId === DEMO_PROJECT_ID || projectId === 'demo') {
       return {
         activeProject: DEMO_SHOWCASE_PROJECT,
         plan: 'PRO_STREAM' as any,
@@ -919,7 +939,7 @@ export class ScraperService implements OnApplicationBootstrap {
   }
 
   async getProjectAnalyticsHistory(projectId: string, userId: string) {
-    if (projectId === DEMO_PROJECT_ID || projectId === 'demo' || projectId.includes('demo')) {
+    if (projectId === DEMO_PROJECT_ID || projectId === 'demo') {
       return { success: true, analytics: getDemoShowcaseHistory() };
     }
 
@@ -961,7 +981,7 @@ export class ScraperService implements OnApplicationBootstrap {
     tagName: string,
     state: boolean,
   ) {
-    if (projectId === DEMO_PROJECT_ID || projectId === 'demo' || projectId.includes('demo')) {
+    if (projectId === DEMO_PROJECT_ID || projectId === 'demo') {
       return { success: true };
     }
 
@@ -983,7 +1003,7 @@ export class ScraperService implements OnApplicationBootstrap {
   }
 
   async toggleSchedule(projectId: string, userId: string, state: boolean) {
-    if (projectId === DEMO_PROJECT_ID || projectId === 'demo' || projectId.includes('demo')) {
+    if (projectId === DEMO_PROJECT_ID || projectId === 'demo') {
       return DEMO_SHOWCASE_PROJECT;
     }
 
@@ -1006,7 +1026,7 @@ export class ScraperService implements OnApplicationBootstrap {
     userId: string,
     state: boolean,
   ) {
-    if (projectId === DEMO_PROJECT_ID || projectId === 'demo' || projectId.includes('demo')) {
+    if (projectId === DEMO_PROJECT_ID || projectId === 'demo') {
       return { count: DEMO_SHOWCASE_TAGS_MATRIX.length };
     }
 

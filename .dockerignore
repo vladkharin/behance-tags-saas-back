@@ -1,6 +1,7 @@
 node_modules
 dist
-.env
+.env*
+prisma-studio-htpasswd
 .git
 npm-debug.log
 yarn-error.log

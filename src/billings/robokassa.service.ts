@@ -1,4 +1,8 @@
-import { Injectable, Logger } from '@nestjs/common';
+import {
+  Injectable,
+  Logger,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import * as crypto from 'crypto';
 
@@ -32,7 +36,10 @@ export class RobokassaService {
     email?: string,
   ) {
     const login = this.config.get('ROBO_MERCHANT_LOGIN');
-    const { p1 } = this.passwords;
+    const { p1, p2 } = this.passwords;
+    if (!login || !p1 || !p2) {
+      throw new ServiceUnavailableException('Оплата временно недоступна');
+    }
 
     // Формула: MerchantLogin:OutSum:InvId:Pass1:shp_userId=...
     const signatureSource = `${login}:${amount}:${invId}:${p1}:shp_userId=${userId}`;
@@ -41,7 +48,9 @@ export class RobokassaService {
       .update(signatureSource)
       .digest('hex');
 
-    this.logger.log(`[Robokassa] Генерирую ссылку для User: ${userId}, InvId: ${invId}`);
+    this.logger.log(
+      `[Robokassa] Генерирую ссылку для User: ${userId}, InvId: ${invId}`,
+    );
 
     let url = `https://auth.robokassa.ru/Merchant/Index.aspx?MerchantLogin=${login}&OutSum=${amount}&InvId=${invId}&Description=${encodeURIComponent(desc)}&SignatureValue=${signature}&shp_userId=${userId}`;
 
@@ -60,7 +69,9 @@ export class RobokassaService {
   ): boolean {
     const { p2 } = this.passwords;
     if (!receivedSig || !p2) {
-      this.logger.error('[Robokassa Webhook] Отсутствует подпись или пароль #2');
+      this.logger.error(
+        '[Robokassa Webhook] Отсутствует подпись или пароль #2',
+      );
       return false;
     }
 

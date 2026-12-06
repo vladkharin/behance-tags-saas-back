@@ -12,6 +12,18 @@ import {
 } from './dto/admin.dto';
 import { subDays, startOfDay, endOfDay, format } from 'date-fns';
 
+const adminUserSelect = {
+  id: true,
+  email: true,
+  name: true,
+  plan: true,
+  tagBalance: true,
+  planExpiresAt: true,
+  createdAt: true,
+  updatedAt: true,
+  isEmailVerified: true,
+} as const;
+
 @Injectable()
 export class AdminService {
   constructor(private prisma: PrismaService) {}
@@ -50,10 +62,13 @@ export class AdminService {
 
     let totalRevenueRub = 0;
     let totalRevenueUsd = 0;
+    let totalRevenueEur = 0;
     for (const p of successfulPayments) {
       if (p.currency === 'USD') {
         totalRevenueUsd += p.amount;
-      } else {
+      } else if (p.currency === 'EUR') {
+        totalRevenueEur += p.amount;
+      } else if (p.currency === 'RUB') {
         totalRevenueRub += p.amount;
       }
     }
@@ -95,12 +110,24 @@ export class AdminService {
 
     const dailyTimelineMap: Record<
       string,
-      { date: string; users: number; revenueRub: number; revenueUsd: number }
+      {
+        date: string;
+        users: number;
+        revenueRub: number;
+        revenueUsd: number;
+        revenueEur: number;
+      }
     > = {};
 
     for (let i = 13; i >= 0; i--) {
       const d = format(subDays(now, i), 'yyyy-MM-dd');
-      dailyTimelineMap[d] = { date: d, users: 0, revenueRub: 0, revenueUsd: 0 };
+      dailyTimelineMap[d] = {
+        date: d,
+        users: 0,
+        revenueRub: 0,
+        revenueUsd: 0,
+        revenueEur: 0,
+      };
     }
 
     for (const u of recentUsers) {
@@ -115,7 +142,9 @@ export class AdminService {
       if (dailyTimelineMap[d]) {
         if (p.currency === 'USD') {
           dailyTimelineMap[d].revenueUsd += p.amount;
-        } else {
+        } else if (p.currency === 'EUR') {
+          dailyTimelineMap[d].revenueEur += p.amount;
+        } else if (p.currency === 'RUB') {
           dailyTimelineMap[d].revenueRub += p.amount;
         }
       }
@@ -136,6 +165,7 @@ export class AdminService {
       finance: {
         totalRevenueRub,
         totalRevenueUsd,
+        totalRevenueEur,
         successfulCount: successfulPayments.length,
         pendingCount: pendingPaymentsCount,
         totalTransactions: totalPaymentsCount,
@@ -301,12 +331,13 @@ export class AdminService {
     return await this.prisma.user.update({
       where: { id: userId },
       data: updateData,
+      select: adminUserSelect,
     });
   }
 
   // 5. КОРРЕКТИРОВКА БАЛАНСА ТЕГОВ
   async adjustUserBalance(userId: string, dto: AdminAdjustBalanceDto) {
-    return this.prisma.$transaction(async tx => {
+    return this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM "User" WHERE id = ${userId} FOR UPDATE`;
       const user = await tx.user.findUnique({ where: { id: userId } });
       if (!user) throw new NotFoundException('Пользователь не найден');
@@ -323,6 +354,7 @@ export class AdminService {
       return await tx.user.update({
         where: { id: userId },
         data: { tagBalance: newBalance },
+        select: adminUserSelect,
       });
     });
   }
@@ -371,6 +403,11 @@ export class AdminService {
 
   // 7. ЖИВАЯ ЛЕНТА СОБЫТИЙ (ACTIVITY FEED)
   async getActivityFeed(limit = 30) {
+    if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
+      throw new BadRequestException(
+        'limit должен быть целым числом от 1 до 100',
+      );
+    }
     const [recentUsers, recentProjects, recentPayments] = await Promise.all([
       this.prisma.user.findMany({
         take: limit,

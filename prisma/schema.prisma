@@ -120,7 +120,7 @@ model ProjectTag {
   project     Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
   tagId       String
   tag         Tag     @relation(fields: [tagId], references: [id], onDelete: Cascade)
-  currentRank Int? // Текущее место по этому тегу в поиске (null — если вне топа)
+  currentRank Int? // Текущее место по этому тегу в поиске (null — ещё не проверен; -1 — вне первых 100 результатов)
   onChart     Boolean @default(false)
   isActive    Boolean @default(true)
 

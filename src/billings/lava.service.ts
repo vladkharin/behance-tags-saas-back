@@ -1,4 +1,8 @@
-import { Injectable, Logger } from '@nestjs/common';
+import {
+  Injectable,
+  Logger,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import axios from 'axios';
 
@@ -20,6 +24,14 @@ export class LavaService {
     currency: string,
   ) {
     const apiKey = this.config.get('LAVA_SECRET_KEY');
+    if (
+      !apiKey ||
+      !offerId ||
+      !this.config.get('LAVA_WEBHOOK_LOGIN') ||
+      !this.config.get('LAVA_WEBHOOK_PASSWORD')
+    ) {
+      throw new ServiceUnavailableException('Оплата временно недоступна');
+    }
 
     const requestData = {
       email: email,
@@ -31,6 +43,7 @@ export class LavaService {
 
     try {
       const response = await axios.post(this.apiUrl, requestData, {
+        timeout: 15000,
         headers: {
           Accept: 'application/json',
           'X-Api-Key': apiKey,

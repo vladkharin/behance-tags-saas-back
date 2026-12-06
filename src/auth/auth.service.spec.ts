@@ -12,6 +12,7 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import * as bcrypt from 'bcrypt';
+import { Prisma } from '@prisma/client';
 
 describe('AuthService', () => {
   let service: AuthService;
@@ -124,23 +125,86 @@ describe('AuthService', () => {
       ).rejects.toThrow(ConflictException);
     });
 
-    it('should update unverified candidate and resend code', async () => {
+    it('resends a pending signup code only for its original password without replacing the hash', async () => {
+      const passwordHash = await bcrypt.hash('OriginalPassword123!', 10);
       prismaService.user.findUnique.mockResolvedValue({
         id: 'user-3',
         email: 'unverified@example.com',
         name: 'Unverified',
         isEmailVerified: false,
+        passwordHash,
       });
-      prismaService.user.update.mockResolvedValue({});
 
       const result = await service.register({
         email: 'unverified@example.com',
-        password: 'NewPassword123!',
+        password: 'OriginalPassword123!',
       });
 
       expect(result.requiresVerification).toBe(true);
-      expect(prismaService.user.updateMany).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'user-3', isEmailVerified: false } }));
+      expect(prismaService.user.updateMany).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'user-3', isEmailVerified: false, passwordHash } }));
+      expect(prismaService.user.updateMany.mock.calls[0][0].data).not.toHaveProperty('passwordHash');
       expect(mailService.sendVerificationCode).toHaveBeenCalled();
+    });
+
+    it('blocks pending-password takeover while preserving the original code and successful owner login', async () => {
+      const originalPassword = 'OriginalPassword123!';
+      const originalHash = await bcrypt.hash(originalPassword, 10);
+      const pending = {
+        id: 'pending-owner', email: 'owner@example.com', name: 'Owner',
+        passwordHash: originalHash, isEmailVerified: false,
+        verificationCode: '123456', verificationCodeExpires: new Date(Date.now() + 600000),
+      };
+      prismaService.user.findUnique.mockImplementation(async () => ({ ...pending }));
+      prismaService.user.updateMany.mockImplementation(async ({ where, data }: any) => {
+        if (where.isEmailVerified !== pending.isEmailVerified ||
+            (where.passwordHash && where.passwordHash !== pending.passwordHash) ||
+            (where.verificationCode && where.verificationCode !== pending.verificationCode)) return { count: 0 };
+        Object.assign(pending, data);
+        return { count: 1 };
+      });
+
+      await expect(service.register({ email: pending.email, password: 'AttackerPassword123!' })).rejects.toThrow(ConflictException);
+      expect(prismaService.user.updateMany).not.toHaveBeenCalled();
+      expect(prismaService.user.create).not.toHaveBeenCalled();
+      expect(mailService.sendVerificationCode).not.toHaveBeenCalled();
+      expect(pending.passwordHash).toBe(originalHash);
+      expect(pending.verificationCode).toBe('123456');
+      expect(jwtService.sign).not.toHaveBeenCalled();
+
+      await expect(service.verifyEmailCode({ email: pending.email, code: '123456' })).resolves.toEqual(expect.objectContaining({ access_token: 'mock_jwt_token' }));
+      await expect(service.login({ email: pending.email, password: 'AttackerPassword123!' })).rejects.toThrow(UnauthorizedException);
+      await expect(service.login({ email: pending.email, password: originalPassword })).resolves.toEqual(expect.objectContaining({ user: pending.id }));
+      expect(pending.passwordHash).toBe(originalHash);
+    });
+
+    it('does not send or replace a code when confirmation wins during a pending registration retry', async () => {
+      const passwordHash = await bcrypt.hash('OriginalPassword123!', 10);
+      prismaService.user.findUnique.mockResolvedValue({
+        id: 'confirming-user', email: 'owner@example.com', passwordHash,
+        isEmailVerified: false, verificationCode: '123456',
+      });
+      // Another request atomically consumed the OTP after findUnique but before this write.
+      prismaService.user.updateMany.mockResolvedValue({ count: 0 });
+
+      await expect(service.register({ email: 'owner@example.com', password: 'OriginalPassword123!' })).rejects.toThrow(ConflictException);
+      expect(prismaService.user.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+        where: { id: 'confirming-user', isEmailVerified: false, passwordHash },
+      }));
+      expect(mailService.sendVerificationCode).not.toHaveBeenCalled();
+      expect(prismaService.user.create).not.toHaveBeenCalled();
+      expect(jwtService.sign).not.toHaveBeenCalled();
+    });
+
+    it('turns a competing first signup into a safe conflict without sending its losing code', async () => {
+      prismaService.user.findUnique.mockResolvedValue(null);
+      prismaService.user.create.mockRejectedValue(new Prisma.PrismaClientKnownRequestError(
+        'Unique email constraint', { code: 'P2002', clientVersion: 'test', meta: { target: ['email'] } },
+      ));
+
+      await expect(service.register({ email: 'owner@example.com', password: 'AnotherPassword123!' })).rejects.toThrow(ConflictException);
+      expect(prismaService.user.updateMany).not.toHaveBeenCalled();
+      expect(mailService.sendVerificationCode).not.toHaveBeenCalled();
+      expect(jwtService.sign).not.toHaveBeenCalled();
     });
   });
 

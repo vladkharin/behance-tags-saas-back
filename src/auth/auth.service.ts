@@ -15,6 +15,7 @@ import { ConfigService } from '@nestjs/config';
 import { MailService } from '../mail/mail.service';
 import * as bcrypt from 'bcrypt';
 import { randomInt } from 'crypto';
+import { Prisma, type User } from '@prisma/client';
 import { RegisterDto, LoginDto, VerifyCodeDto, ResendCodeDto } from './dto/auth.dto';
 
 @Injectable()
@@ -56,8 +57,6 @@ export class AuthService {
       where: { email: dto.email.toLowerCase().trim() },
     });
 
-    const salt = await bcrypt.genSalt(10);
-    const passwordHash = await bcrypt.hash(dto.password, salt);
     const code = this.generateOtpCode();
     const expiresAt = new Date(Date.now() + 15 * 60 * 1000); // 15 минут
 
@@ -66,11 +65,17 @@ export class AuthService {
         throw new ConflictException('Пользователь с таким email уже зарегистрирован');
       }
 
-      // Если пользователь не завершил подтверждение ранее — обновляем пароль и отправляем новый код
+      // An email alone must never replace a pending signup's password. Otherwise
+      // the recipient could verify the new code while retaining an attacker's password.
+      if (!await bcrypt.compare(dto.password, candidate.passwordHash)) {
+        throw new ConflictException(
+          'Регистрация на этот email уже начата. Используйте исходный пароль или войдите в аккаунт.',
+        );
+      }
+
       const updated = await this.prisma.user.updateMany({
-        where: { id: candidate.id, isEmailVerified: false },
+        where: { id: candidate.id, isEmailVerified: false, passwordHash: candidate.passwordHash },
         data: {
-          passwordHash,
           name: dto.name || candidate.name,
           verificationCode: code,
           verificationCodeExpires: expiresAt,
@@ -87,16 +92,30 @@ export class AuthService {
       };
     }
 
-    const user = await this.prisma.user.create({
-      data: {
-        email: dto.email.toLowerCase().trim(),
-        passwordHash,
-        name: dto.name,
-        isEmailVerified: false,
-        verificationCode: code,
-        verificationCodeExpires: expiresAt,
-      },
-    });
+    const salt = await bcrypt.genSalt(10);
+    const passwordHash = await bcrypt.hash(dto.password, salt);
+    let user: User;
+    try {
+      user = await this.prisma.user.create({
+        data: {
+          email: dto.email.toLowerCase().trim(),
+          passwordHash,
+          name: dto.name,
+          isEmailVerified: false,
+          verificationCode: code,
+          verificationCodeExpires: expiresAt,
+        },
+      });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+        // A competing signup won the unique email insert. Do not retry by
+        // overwriting its credentials or send a code for the losing request.
+        throw new ConflictException(
+          'Регистрация на этот email уже начата. Используйте исходный пароль или войдите в аккаунт.',
+        );
+      }
+      throw error;
+    }
 
     await this.events?.record('REGISTERED', user.id, user.id, dto.acquisitionSource || 'unknown', undefined, dto.visitorId);
     await this.sendCode(user.email, code, user.name);
