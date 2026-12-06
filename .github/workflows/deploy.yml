@@ -28,6 +28,9 @@ jobs:
           PUPPETEER_SKIP_DOWNLOAD: "true"
           PUPPETEER_SKIP_CHROMIUM_DOWNLOAD: "true"
 
+      - name: Check dependencies
+        run: npm run audit:dependencies
+
       - name: 🗄️ Generate Prisma Client
         run: npx prisma generate
 

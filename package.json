@@ -18,7 +18,9 @@
     "test:cov": "jest --coverage",
     "test:debug": "node --inspect-brk -r tsconfig-paths/register -r ts-node/register node_modules/.bin/jest --runInBand",
     "test:e2e": "jest --config ./test/jest-e2e.json",
-    "db:studio": "prisma studio --browser none --port 5555 --hostname 127.0.0.1"
+    "db:studio": "prisma studio --browser none --port 5555 --hostname 127.0.0.1",
+    "audit:runtime": "npm audit --omit=dev --audit-level=moderate",
+    "audit:dependencies": "npm audit --audit-level=moderate"
   },
   "dependencies": {
     "@bull-board/api": "^8.1.2",
@@ -56,7 +58,8 @@
     "puppeteer-extra": "^3.3.6",
     "puppeteer-extra-plugin-stealth": "^2.11.2",
     "reflect-metadata": "^0.2.2",
-    "rxjs": "^7.8.1"
+    "rxjs": "^7.8.1",
+    "puppeteer-extra-plugin-user-data-dir": "file:vendor/puppeteer-extra-plugin-user-data-dir"
   },
   "devDependencies": {
     "@eslint/eslintrc": "^3.2.0",
@@ -109,6 +112,11 @@
   "overrides": {
     "effect": "^3.22.6",
     "deepmerge-ts": "^8.0.2",
-    "brace-expansion": "^1.1.22"
+    "brace-expansion": "^1.1.22",
+    "glob": "^14.0.6",
+    "test-exclude": {
+      "minimatch": "^11.0.10"
+    },
+    "puppeteer-extra-plugin-user-data-dir": "$puppeteer-extra-plugin-user-data-dir"
   }
 }

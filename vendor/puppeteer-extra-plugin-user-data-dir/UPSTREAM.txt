@@ -1,0 +1,8 @@
+Based on puppeteer-extra-plugin-user-data-dir 2.4.1 from berstend/puppeteer-extra.
+Upstream commit: 2f4a357f233b35a7a20f16ce007f5ef3f62765b9
+Original index.js SHA-256: 9a3f32b30b66b1e6103c78019a75446b1a9b894ce8ad6bc50c0746391461855c
+
+Local changes: replace rimraf/glob and fs-extra with Node.js fs.rm, mkdir and writeFile.
+Retain plugin name, lifecycle, preference files, temporary-directory options and MIT license.
+The root npm override directs all consumers of this helper to this local package.
+Use npm ci; package-lock.json is the dependency lock used by CI and Docker.

@@ -1,0 +1,16 @@
+{
+  "name": "puppeteer-extra-plugin-user-data-dir",
+  "version": "2.4.1-beranked.1",
+  "description": "Compatible browser profile helper using native Node.js filesystem operations",
+  "main": "index.js",
+  "license": "MIT",
+  "author": "berstend",
+  "private": true,
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "debug": "^4.1.1",
+    "puppeteer-extra-plugin": "^3.2.3"
+  }
+}
