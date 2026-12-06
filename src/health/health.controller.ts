@@ -1,4 +1,4 @@
-import { Controller, Get } from '@nestjs/common';
+import { Controller, Get, ServiceUnavailableException } from '@nestjs/common';
 import { HealthCheck, HealthCheckService } from '@nestjs/terminus';
 import { PrismaService } from '../prisma/prisma.service';
 
@@ -20,12 +20,14 @@ export class HealthController {
       dbStatus = 'down';
     }
 
-    return {
+    const result = {
       status: dbStatus === 'up' ? 'ok' : 'error',
       timestamp: new Date().toISOString(),
       services: {
         database: dbStatus,
       },
     };
+    if (dbStatus !== 'up') throw new ServiceUnavailableException(result);
+    return result;
   }
 }

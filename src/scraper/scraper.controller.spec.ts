@@ -37,6 +37,7 @@ describe('ScraperController', () => {
     expect(service.queueImportCase).toHaveBeenCalledWith(
       'https://behance.net/gallery/1/test',
       'user-1',
+      undefined,
     );
   });
 

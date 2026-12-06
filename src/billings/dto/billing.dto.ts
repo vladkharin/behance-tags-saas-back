@@ -1,6 +1,9 @@
-import { IsEnum, IsIn, IsNotEmpty, IsString } from 'class-validator';
+import { IsIn, IsNotEmpty, IsString, IsUUID } from 'class-validator';
 
 export class CreatePaymentDto {
+  @IsUUID()
+  expectedUserId!: string;
+
   @IsString()
   @IsNotEmpty({ message: 'Target (тариф или пакет) обязателен' })
   target!: string;

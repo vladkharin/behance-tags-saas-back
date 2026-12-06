@@ -8,6 +8,8 @@ import compression from 'compression';
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
   const configService = app.get(ConfigService);
+  const trustedProxies = (configService.get<string>('TRUSTED_PROXIES') || 'loopback').split(',').map(value => value.trim()).filter(Boolean);
+  app.getHttpAdapter().getInstance().set('trust proxy', trustedProxies);
 
   // Сжатие ответов API (Gzip / Brotli) для снижения объема трафика клиентам на 75-85%
   app.use(compression());

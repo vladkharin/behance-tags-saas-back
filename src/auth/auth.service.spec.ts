@@ -25,6 +25,7 @@ describe('AuthService', () => {
         findUnique: jest.fn(),
         create: jest.fn(),
         update: jest.fn(),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
     };
 
@@ -76,6 +77,13 @@ describe('AuthService', () => {
   });
 
   describe('register', () => {
+    it('does not report a sent code when delivery failed', async () => {
+      prismaService.user.findUnique.mockResolvedValue(null);
+      prismaService.user.create.mockResolvedValue({ id: 'new', email: 'new@example.com' });
+      mailService.sendVerificationCode.mockResolvedValue(false);
+      await expect(service.register({ email: 'new@example.com', password: 'password' })).rejects.toThrow('Не удалось отправить код');
+      expect(jwtService.sign).not.toHaveBeenCalled();
+    });
     it('should register a new user and send verification email', async () => {
       prismaService.user.findUnique.mockResolvedValue(null);
       prismaService.user.create.mockResolvedValue({
@@ -130,7 +138,7 @@ describe('AuthService', () => {
       });
 
       expect(result.requiresVerification).toBe(true);
-      expect(prismaService.user.update).toHaveBeenCalled();
+      expect(prismaService.user.updateMany).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'user-3', isEmailVerified: false } }));
       expect(mailService.sendVerificationCode).toHaveBeenCalled();
     });
   });
@@ -144,20 +152,19 @@ describe('AuthService', () => {
       ).rejects.toThrow(NotFoundException);
     });
 
-    it('should return token immediately if already verified', async () => {
-      prismaService.user.findUnique.mockResolvedValue({
-        id: 'user-1',
-        email: 'verified@example.com',
-        isEmailVerified: true,
-      });
+    it('never issues a token for an already verified account', async () => {
+      prismaService.user.findUnique.mockResolvedValue({ id: 'user-1', email: 'verified@example.com', isEmailVerified: true });
+      await expect(service.verifyEmailCode({ email: 'verified@example.com', code: '000000' })).rejects.toThrow(BadRequestException);
+      expect(jwtService.sign).not.toHaveBeenCalled();
+      expect(prismaService.user.updateMany).not.toHaveBeenCalled();
+    });
 
-      const res = await service.verifyEmailCode({
-        email: 'verified@example.com',
-        code: '123456',
-      });
-
-      expect(res.access_token).toBe('mock_jwt_token');
-      expect(res.user).toBe('user-1');
+    it('does not issue a token if a concurrent request already consumed the code', async () => {
+      prismaService.user.findUnique.mockResolvedValue({ id: 'user-1', email: 'test@example.com', isEmailVerified: false,
+        verificationCode: '123456', verificationCodeExpires: new Date(Date.now() + 600000) });
+      prismaService.user.updateMany.mockResolvedValue({ count: 0 });
+      await expect(service.verifyEmailCode({ email: 'test@example.com', code: '123456' })).rejects.toThrow(BadRequestException);
+      expect(jwtService.sign).not.toHaveBeenCalled();
     });
 
     it('should throw BadRequestException if code is incorrect', async () => {
@@ -208,8 +215,9 @@ describe('AuthService', () => {
       });
 
       expect(res.access_token).toBe('mock_jwt_token');
-      expect(prismaService.user.update).toHaveBeenCalledWith(
+      expect(prismaService.user.updateMany).toHaveBeenCalledWith(
         expect.objectContaining({
+          where: expect.objectContaining({ isEmailVerified: false, verificationCode: '123456' }),
           data: expect.objectContaining({ isEmailVerified: true, verificationCode: null }),
         }),
       );

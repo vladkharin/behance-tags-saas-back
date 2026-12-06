@@ -3,6 +3,7 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  OnApplicationBootstrap,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { ConfigService } from '@nestjs/config';
@@ -100,7 +101,7 @@ function getDemoShowcaseHistory() {
 }
 
 @Injectable()
-export class ScraperService {
+export class ScraperService implements OnApplicationBootstrap {
   private readonly logger = new Logger(ScraperService.name);
   private readonly MAX_RETRIES = 3;
 
@@ -110,43 +111,47 @@ export class ScraperService {
     @InjectQueue('scraper-queue') private readonly scraperQueue: Queue,
   ) {}
 
+  async onApplicationBootstrap() {
+    await this.expirePlans();
+    // Keep jobs which BullMQ can still resume after a restart. Only release
+    // database states with no live queue job, so clients can retry them.
+    const jobs = await this.scraperQueue.getJobs(['active', 'waiting', 'delayed', 'paused']);
+    const liveProjectIds = jobs.map(job => job.data.projectId).filter(Boolean);
+    await this.prisma.project.updateMany({
+      where: {
+        analysisStatus: { in: [AnalysisStatus.PENDING, AnalysisStatus.PROCESSING] },
+        ...(liveProjectIds.length ? { id: { notIn: liveProjectIds } } : {}),
+      },
+      data: { analysisStatus: AnalysisStatus.FAILED, analysisError: 'Задача прервана перезапуском. Повторите импорт или анализ.' },
+    });
+  }
+
+  private async expirePlans() {
+    await this.prisma.user.updateMany({
+      where: { plan: { not: Plan.FREE }, planExpiresAt: { lte: new Date() } },
+      data: { plan: Plan.FREE, planExpiresAt: null },
+    });
+  }
+
   @Cron(CronExpression.EVERY_HOUR)
   async handleScheduledAnalysis() {
-    this.logger.log('[Cron] Проверка расписания обновления проектов...');
     const now = new Date();
+    await this.expirePlans();
     const projects = await this.prisma.project.findMany({
-      where: {
-        isScheduled: true,
-        OR: [
-          {
-            user: { plan: Plan.FREE },
-            lastAnalyzedAt: { lte: subHours(now, PLAN_UPDATE_INTERVALS.FREE) },
-          },
-          {
-            user: { plan: Plan.DAILY_FRESH },
-            lastAnalyzedAt: {
-              lte: subHours(now, PLAN_UPDATE_INTERVALS.DAILY_FRESH),
-            },
-          },
-          {
-            user: { plan: Plan.PRO_STREAM },
-            lastAnalyzedAt: {
-              lte: subHours(now, PLAN_UPDATE_INTERVALS.PRO_STREAM),
-            },
-          },
-        ],
-      },
-      include: { user: true },
+      where: { isScheduled: true, analysisStatus: { in: [AnalysisStatus.IDLE, AnalysisStatus.FAILED] },
+        OR: Object.entries(PLAN_UPDATE_INTERVALS).map(([plan, hours]) => ({
+          user: { plan: plan as Plan },
+          AND: [
+            { OR: [{ lastAnalyzedAt: null }, { lastAnalyzedAt: { lte: subHours(now, hours) } }] },
+            { OR: [{ lastAnalysisAttemptAt: null }, { lastAnalysisAttemptAt: { lte: subHours(now, hours) } }] },
+          ],
+        })),
+      }, include: { user: true, tags: { where: { isActive: true } } },
     });
-
     for (const project of projects) {
-      if (project.user.tagBalance > 0) {
-        await this.queueProjectAnalysis(project.id);
-        await this.prisma.project.update({
-          where: { id: project.id },
-          data: { lastAnalyzedAt: new Date() },
-        });
-      }
+      if (!project.tags.length || project.user.tagBalance < project.tags.length) continue;
+      try { await this.queueProjectAnalysis(project.id); }
+      catch { this.logger.warn(`[Cron] Не удалось поставить проект ${project.id} в очередь`); }
     }
   }
 
@@ -265,7 +270,7 @@ export class ScraperService {
     );
   }
 
-  async importCaseLogic(projectId: string, url: string, userId: string) {
+  async importCaseLogic(projectId: string, url: string, userId: string, tags?: string[]) {
     this.logger.log(`[Import] Начало импорта: ${url}`);
     await this.prisma.project.update({
       where: { id: projectId },
@@ -314,12 +319,13 @@ export class ScraperService {
             data: {
               behanceId: String(data.id),
               title: data.name,
+              analysisStatus: AnalysisStatus.IDLE,
+              analysisError: null,
               views: data.stats?.views?.all || 0,
               appreciations: data.stats?.appreciations?.all || 0,
               comments: data.stats?.comments?.all || 0,
             },
           });
-          await tx.projectTag.deleteMany({ where: { projectId } });
           if (Array.isArray(data.tags)) {
             for (const t of data.tags) {
               const name = t.title.trim().toLowerCase();
@@ -328,8 +334,9 @@ export class ScraperService {
                 update: {},
                 create: { name },
               });
-              await tx.projectTag.create({
-                data: { projectId, tagId: tagRecord.id },
+              await tx.projectTag.upsert({
+                where: { projectId_tagId: { projectId, tagId: tagRecord.id } },
+                update: {}, create: { projectId, tagId: tagRecord.id },
               });
             }
           }
@@ -337,7 +344,13 @@ export class ScraperService {
 
         success = true;
         this.logger.log(`[Import] ✅ Успешно импортирован кейс: ${data.name}`);
-        await this.queueProjectAnalysis(projectId, userId);
+        try { await this.queueProjectAnalysis(projectId, userId, tags); }
+        catch (error) {
+          await this.prisma.project.update({ where: { id: projectId }, data: {
+            analysisStatus: AnalysisStatus.FAILED,
+            analysisError: error instanceof BadRequestException ? error.message : 'Проект импортирован, но анализ не запущен. Повторите позже.',
+          } });
+        }
       } catch (e) {
         this.logger.warn(
           `[Import Fail] Попытка ${attempt}/${this.MAX_RETRIES}: ${e.message}`,
@@ -355,7 +368,7 @@ export class ScraperService {
     if (!success) {
       await this.prisma.project.update({
         where: { id: projectId },
-        data: { analysisStatus: AnalysisStatus.IDLE },
+        data: { analysisStatus: AnalysisStatus.FAILED, analysisError: 'Не удалось импортировать проект. Повторите импорт.' },
       });
       this.logger.error(
         `[Import Fatal] Не удалось импортировать проект ${projectId} после ${this.MAX_RETRIES} попыток`,
@@ -363,44 +376,28 @@ export class ScraperService {
     }
   }
 
-  async analyzeProjectPositions(projectId: string, customTags?: string[]) {
+  async analyzeProjectPositions(projectId: string, customTags?: string[], queuedAt = Date.now()) {
     this.logger.log(`[Analyze] >>> СТАРТ: ${projectId}`);
     const project = await this.prisma.project.findUnique({
       where: { id: projectId },
-      include: { user: true, tags: { include: { tag: true } } },
+      include: { user: true, tags: { where: { isActive: true }, include: { tag: true } } },
     });
 
     if (!project || project.behanceId?.startsWith('pending-')) return;
+    if (project.lastAnalyzedAt && project.lastAnalyzedAt.getTime() >= queuedAt) return;
 
     const dbTags = project.tags.map((pt) => pt.tag.name) || [];
-    const combinedTags = Array.from(new Set([...dbTags, ...(customTags || [])]))
-      .map((t) => String(t).replace('#', '').trim().toLowerCase())
-      .filter((t) => t.length > 0);
-
+    const combinedTags = Array.from(new Set([...dbTags, ...(customTags || [])]
+      .map(t => String(t).replace('#', '').trim().toLowerCase()).filter(Boolean)));
     const cost = combinedTags.length;
-
-    // Атомарная проверка и блокировка баланса
-    if (project.user.tagBalance < cost || cost === 0) {
-      this.logger.warn(
-        `[Analyze] Недостаточно тегов: нужно ${cost}, на балансе ${project.user.tagBalance}`,
-      );
-      await this.prisma.project.update({
-        where: { id: projectId },
-        data: { analysisStatus: AnalysisStatus.IDLE },
-      });
+    if (cost === 0 || project.user.tagBalance < cost) {
+      await this.prisma.project.update({ where: { id: projectId }, data: {
+        analysisStatus: AnalysisStatus.FAILED,
+        analysisError: cost === 0 ? 'У проекта нет тегов. Повторите импорт.' : `Недостаточно проверок: нужно ${cost}, доступно ${project.user.tagBalance}.`,
+      } });
       return;
     }
-
-    // Списываем баланс заранее для предотвращения состояния гонки (Race condition)
-    await this.prisma.user.update({
-      where: { id: project.userId },
-      data: { tagBalance: { decrement: cost } },
-    });
-
-    await this.prisma.project.update({
-      where: { id: projectId },
-      data: { analysisStatus: AnalysisStatus.PROCESSING },
-    });
+    await this.prisma.project.update({ where: { id: projectId }, data: { analysisStatus: AnalysisStatus.PROCESSING, analysisError: null } });
 
     let attempt = 0;
     let success = false;
@@ -466,6 +463,7 @@ export class ScraperService {
             }
           }
 
+          const results: Array<{ name: string; rank: number }> = [];
           // 2. Проверяем позиции по каждому тегу
           for (const tagName of combinedTags) {
             const searchData = await instance.page.evaluate(
@@ -485,6 +483,9 @@ export class ScraperService {
                   }),
                 });
                 const json = await r.json();
+                if (!r.ok || json.errors?.length || !Array.isArray(json.data?.search?.nodes)) {
+                  throw new Error('Behance не вернул корректные результаты поиска');
+                }
                 return (
                   json.data?.search?.nodes?.map((n: any) => String(n.id)) || []
                 );
@@ -498,28 +499,30 @@ export class ScraperService {
                 ? searchData.indexOf(project.behanceId) + 1
                 : -1;
 
-            const tagRec = await this.prisma.tag.upsert({
-              where: { name: tagName },
-              update: {},
-              create: { name: tagName },
-            });
-
-            await this.prisma.projectTag.upsert({
-              where: { projectId_tagId: { projectId, tagId: tagRec.id } },
-              update: { currentRank: rank },
-              create: { projectId, tagId: tagRec.id, currentRank: rank },
-            });
-
-            await this.prisma.tagPositionHistory.create({
-              data: { projectId, tagId: tagRec.id, rank },
-            });
+            results.push({ name: tagName, rank });
           }
-
-          success = true;
-          await this.prisma.project.update({
-            where: { id: projectId },
-            data: { lastAnalyzedAt: new Date() },
+          await this.prisma.$transaction(async tx => {
+            // A replayed BullMQ job must not charge or write measurements twice.
+            const completed = await tx.project.updateMany({
+              where: { id: projectId, OR: [{ lastAnalyzedAt: null }, { lastAnalyzedAt: { lt: new Date(queuedAt) } }] },
+              data: { lastAnalyzedAt: new Date(), analysisStatus: AnalysisStatus.IDLE, analysisError: null },
+            });
+            if (completed.count !== 1) return;
+            const charged = await tx.user.updateMany({
+              where: { id: project.userId, tagBalance: { gte: cost } },
+              data: { tagBalance: { decrement: cost } },
+            });
+            if (charged.count !== 1) throw new BadRequestException('Недостаточно проверок');
+            for (const result of results) {
+              const tagRec = await tx.tag.upsert({ where: { name: result.name }, update: {}, create: { name: result.name } });
+              await tx.projectTag.upsert({
+                where: { projectId_tagId: { projectId, tagId: tagRec.id } },
+                update: { currentRank: result.rank, isActive: true }, create: { projectId, tagId: tagRec.id, currentRank: result.rank },
+              });
+              await tx.tagPositionHistory.create({ data: { projectId, tagId: tagRec.id, rank: result.rank } });
+            }
           });
+          success = true;
         } catch (e) {
           this.logger.error(
             `[Analyze Fail] Попытка ${attempt}/${this.MAX_RETRIES}: ${e.message}`,
@@ -527,30 +530,18 @@ export class ScraperService {
           await new Promise((r) => setTimeout(r, 4000 * attempt));
         } finally {
           if (instance?.browser) {
-            try {
-              await instance.browser.close();
-            } catch {}
+            try { await instance.browser.close(); } catch {}
           }
         }
       }
-
-      // Если все попытки провалились, возвращаем списанный баланс пользователю
-      if (!success) {
-        this.logger.error(
-          `[Analyze Fatal] Не удалось проанализировать проект ${projectId}, возврат баланса (${cost} тегов)`,
-        );
-        await this.prisma.user.update({
-          where: { id: project.userId },
-          data: { tagBalance: { increment: cost } },
-        });
-      }
     } finally {
-      await this.prisma.project.update({
-        where: { id: projectId },
-        data: { analysisStatus: AnalysisStatus.IDLE },
-      });
+      await this.prisma.project.update({ where: { id: projectId }, data: {
+        analysisStatus: success ? AnalysisStatus.IDLE : AnalysisStatus.FAILED,
+        analysisError: success ? null : 'Не удалось получить данные Behance. Проверки не списаны. Повторите позже.',
+      } });
     }
   }
+
 
   async queueProjectAnalysis(
     projectId: string,
@@ -562,87 +553,70 @@ export class ScraperService {
       whereClause.userId = userId;
     }
 
-    const project = await this.prisma.project.findFirst({
-      where: whereClause,
-      include: { user: true },
+    const project = await this.prisma.project.findFirst({ where: whereClause, include: { user: true, tags: { where: { isActive: true }, include: { tag: true } } } });
+    if (!project) throw new NotFoundException('Проект не найден');
+    const cost = new Set([...project.tags.map(pt => pt.tag.name), ...(tags || [])]
+      .map(t => t.trim().replace('#', '').toLowerCase()).filter(Boolean)).size;
+    if (tags?.length && project.user.plan === Plan.FREE) throw new BadRequestException('Кастомные теги доступны на платных тарифах');
+    if (!cost) throw new BadRequestException('У проекта нет тегов. Повторите импорт.');
+    if (project.user.tagBalance < cost) throw new BadRequestException(`Недостаточно проверок: нужно ${cost}, доступно ${project.user.tagBalance}`);
+    const claimed = await this.prisma.project.updateMany({
+      where: { id: projectId, analysisStatus: { in: [AnalysisStatus.IDLE, AnalysisStatus.FAILED] } },
+      data: { analysisStatus: AnalysisStatus.PENDING, analysisError: null, lastAnalysisAttemptAt: new Date() },
     });
-
-    if (!project) {
-      throw new NotFoundException('Проект не найден');
+    if (!claimed.count) return { success: true, message: 'Проект уже в очереди' };
+    try {
+      await this.scraperQueue.add('analyze-project', { projectId, tags },
+        { jobId: `analyze-${projectId}-${Date.now()}`, removeOnComplete: true, removeOnFail: 50 });
+    } catch (error) {
+      await this.prisma.project.update({ where: { id: projectId }, data: {
+        analysisStatus: AnalysisStatus.FAILED, analysisError: 'Очередь временно недоступна. Повторите позже.',
+      } });
+      throw new BadRequestException('Очередь временно недоступна. Повторите позже.');
     }
-
-    if (project.user.tagBalance <= 0) {
-      throw new BadRequestException('Недостаточно тегов на балансе для анализа');
-    }
-
-    await this.prisma.project.update({
-      where: { id: projectId },
-      data: { analysisStatus: AnalysisStatus.PENDING },
-    });
-
-    await this.scraperQueue.add(
-      'analyze-project',
-      { projectId, tags },
-      { jobId: `analyze-${projectId}-${Date.now()}`, removeOnComplete: true },
-    );
 
     return { success: true, message: 'Задача на анализ добавлена в очередь' };
   }
 
-  async queueImportCase(url: string, userId: string) {
-    const behanceId =
-      url.match(/gallery\/([0-9]+)/)?.[1] || `pending-${randomUUID()}`;
-
-    // Проверяем, не принадлежит ли уже кейс другому пользователю
-    const existing = await this.prisma.project.findUnique({
-      where: { behanceId },
-    });
-
-    if (existing && existing.userId !== userId) {
-      throw new BadRequestException(
-        'Этот кейс уже импортирован другим пользователем',
-      );
+  async queueImportCase(url: string, userId: string, tags?: string[]) {
+    let parsed: URL;
+    try { parsed = new URL(url); } catch { throw new BadRequestException('Укажите ссылку на проект Behance'); }
+    const behanceId = parsed.pathname.match(/^\/gallery\/(\d+)(?:\/|$)/)?.[1];
+    if (!['http:', 'https:'].includes(parsed.protocol) || !['behance.net', 'www.behance.net'].includes(parsed.hostname.toLowerCase()) || !behanceId) {
+      throw new BadRequestException('Нужна ссылка вида https://www.behance.net/gallery/123456/название');
     }
-
-    if (!existing) {
-      const user = await this.prisma.user.findUnique({ where: { id: userId } });
-      const currentCount = await this.prisma.project.count({ where: { userId } });
-      const maxAllowed =
-        user?.plan === Plan.PRO_STREAM ? 10 : user?.plan === Plan.DAILY_FRESH ? 3 : 1;
-      if (currentCount >= maxAllowed) {
-        throw new BadRequestException(
-          `Лимит проектов для вашего тарифа (${maxAllowed}) исчерпан. Пожалуйста, обновите тариф.`,
-        );
+    const canonicalUrl = `https://www.behance.net${parsed.pathname}`;
+    const result = await this.prisma.$transaction(async tx => {
+      // A per-owner row lock makes slot checks safe under simultaneous imports.
+      await tx.$queryRaw`SELECT id FROM "User" WHERE id = ${userId} FOR UPDATE`;
+      const user = await tx.user.findUnique({ where: { id: userId } });
+      if (!user) throw new NotFoundException('Пользователь не найден');
+      const existing = await tx.project.findUnique({ where: { behanceId } });
+      if (existing && existing.userId !== userId) throw new BadRequestException('Этот кейс уже импортирован другим пользователем');
+      if (existing && [AnalysisStatus.PENDING, AnalysisStatus.PROCESSING].includes(existing.analysisStatus as any)) return { project: existing, enqueue: false };
+      if (!existing) {
+        const count = await tx.project.count({ where: { userId } });
+        const limit = user.plan === Plan.PRO_STREAM ? 10 : user.plan === Plan.DAILY_FRESH ? 3 : 1;
+        if (count >= limit) throw new BadRequestException(`Лимит проектов (${limit}) исчерпан. Выберите другой тариф.`);
+      }
+      const data = { url: canonicalUrl, analysisStatus: AnalysisStatus.PENDING, analysisError: null, lastAnalysisAttemptAt: new Date() };
+      const project = existing
+        ? await tx.project.update({ where: { id: existing.id }, data })
+        : await tx.project.create({ data: { ...data, behanceId, userId, title: 'Importing...' } });
+      return { project, enqueue: true };
+    });
+    if (result.enqueue) {
+      try {
+        await this.scraperQueue.add('import-project', { projectId: result.project.id, url: canonicalUrl, userId, tags },
+          { jobId: `import-${result.project.id}-${Date.now()}`, removeOnComplete: true, removeOnFail: 50 });
+      } catch {
+        await this.prisma.project.update({ where: { id: result.project.id }, data: {
+          analysisStatus: AnalysisStatus.FAILED, analysisError: 'Не удалось запустить импорт. Повторите позже.',
+        } });
+        throw new BadRequestException('Очередь временно недоступна. Повторите позже.');
       }
     }
-
-    const project = await this.prisma.project.upsert({
-      where: { behanceId },
-      update: {
-        analysisStatus: AnalysisStatus.PENDING,
-        userId,
-        url,
-      },
-      create: {
-        url,
-        userId,
-        behanceId,
-        title: 'Importing...',
-        analysisStatus: AnalysisStatus.PENDING,
-      },
-    });
-
-    await this.scraperQueue.add(
-      'import-project',
-      {
-        projectId: project.id,
-        url,
-        userId,
-      },
-      { jobId: `import-${project.id}-${Date.now()}`, removeOnComplete: true },
-    );
-
-    return project;
+    return result.project;
   }
 
   async getSingleProjectAnalytics(projectId: string, userId: string) {
@@ -662,7 +636,7 @@ export class ScraperService {
       where: { id: projectId, userId },
       include: {
         user: true,
-        tags: { include: { tag: true }, orderBy: { tag: { name: 'asc' } } },
+        tags: { where: { isActive: true }, include: { tag: true }, orderBy: { tag: { name: 'asc' } } },
       },
     });
 
@@ -849,14 +823,16 @@ export class ScraperService {
 
     const suggestedTags = Array.from(suggestedTagsSet).slice(0, 100);
 
+    const { user: owner, ...activeProject } = project;
     return {
-      activeProject: project,
-      plan: project.user.plan,
-      tagBalance: project.user.tagBalance,
+      activeProject,
+      plan: owner.plan,
+      tagBalance: owner.tagBalance,
       lastAnalyzedAt: project.lastAnalyzedAt,
       tagsMatrix,
       suggestedTags,
       status: project.analysisStatus,
+      analysisError: project.analysisError,
     };
   }
 
@@ -864,7 +840,7 @@ export class ScraperService {
     return await this.prisma.project.findMany({
       where: { userId },
       orderBy: { createdAt: 'desc' },
-      include: { tags: { include: { tag: true } } },
+      include: { tags: { where: { isActive: true }, include: { tag: true } } },
     });
   }
 
@@ -876,6 +852,10 @@ export class ScraperService {
 
     if (!project) {
       throw new NotFoundException('Проект не найден или нет прав на удаление');
+    }
+
+    if (project.analysisStatus === AnalysisStatus.PENDING || project.analysisStatus === AnalysisStatus.PROCESSING) {
+      throw new BadRequestException('Дождитесь завершения импорта или анализа');
     }
 
     // Проверка правила удаления для бесплатного тарифа (раз в 7 дней)
@@ -915,13 +895,17 @@ export class ScraperService {
       throw new NotFoundException('Тег не найден');
     }
 
-    // Удаляем ТОЛЬКО связь с данным проектом (ProjectTag).
-    // Сам Tag и история TagPositionHistory остаются в БД для сохранения глобальной статистики!
-    await this.prisma.projectTag.deleteMany({
+    if ([AnalysisStatus.PENDING, AnalysisStatus.PROCESSING].includes(project.analysisStatus as any)) {
+      throw new BadRequestException('Дождитесь завершения импорта или анализа');
+    }
+    // Keep an inactive relation so native tag synchronization cannot silently
+    // re-add a tag the owner removed from monitoring.
+    await this.prisma.projectTag.updateMany({
       where: {
         projectId,
         tagId: tag.id,
       },
+      data: { isActive: false, onChart: false },
     });
 
     return { success: true, message: `Тег #${tagName} удален из активного мониторинга проекта` };
@@ -934,7 +918,7 @@ export class ScraperService {
 
     const project = await this.prisma.project.findFirst({
       where: { id: projectId, userId },
-      include: { tags: { include: { tag: true } } },
+      include: { tags: { where: { isActive: true }, include: { tag: true } } },
     });
 
     if (!project) {
@@ -958,20 +942,6 @@ export class ScraperService {
         formatted[tagName][existingIdx].rank = entry.rank;
       } else {
         formatted[tagName].push({ date: dateStr, rank: entry.rank });
-      }
-    }
-
-    // Если проект уже был проанализирован (lastAnalyzedAt), но за эту дату в истории ещё нет точек
-    // (например, при проверках, когда тег был вне ТОП-100), подмешиваем актуальный срез
-    if (project.lastAnalyzedAt && project.tags) {
-      const lastDateStr = project.lastAnalyzedAt.toISOString().split('T')[0];
-      for (const pt of project.tags) {
-        const tagName = pt.tag.name;
-        if (!formatted[tagName]) formatted[tagName] = [];
-        const existingIdx = formatted[tagName].findIndex((item) => item.date === lastDateStr);
-        if (existingIdx === -1 && pt.currentRank !== null && pt.currentRank !== undefined) {
-          formatted[tagName].push({ date: lastDateStr, rank: pt.currentRank });
-        }
       }
     }
 
@@ -1053,7 +1023,7 @@ export class ScraperService {
 
   async getAnalytics(userId: string) {
     const projectTags = await this.prisma.projectTag.findMany({
-      where: { project: { userId } },
+      where: { project: { userId }, isActive: true },
       include: { project: true, tag: true },
     });
 
@@ -1080,7 +1050,7 @@ export class ScraperService {
     const activeProject = await this.prisma.project.findFirst({
       where: { userId },
       orderBy: { createdAt: 'desc' },
-      include: { tags: { include: { tag: true } } },
+      include: { tags: { where: { isActive: true }, include: { tag: true } } },
     });
 
     return {
@@ -1096,7 +1066,7 @@ export class ScraperService {
     const projects = await this.prisma.project.findMany({
       where: { userId },
       include: {
-        tags: { include: { tag: true } },
+        tags: { where: { isActive: true }, include: { tag: true } },
       },
     });
 
@@ -1185,7 +1155,7 @@ export class ScraperService {
       where: { userId },
       orderBy: { createdAt: 'desc' },
       include: {
-        tags: { include: { tag: true } },
+        tags: { where: { isActive: true }, include: { tag: true } },
       },
     });
 

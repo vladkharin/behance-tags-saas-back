@@ -65,4 +65,19 @@ describe('BasicAuthMiddleware', () => {
     expect(next).toHaveBeenCalled();
     expect(res.status).not.toHaveBeenCalled();
   });
+
+  it('refuses built-in credentials when configuration is absent', () => {
+    configService.get.mockReturnValue(undefined);
+    req.headers.authorization = `Basic ${Buffer.from('admin:vladMatrixQueues2026SafeAdmin').toString('base64')}`;
+    middleware.use(req, res, next);
+    expect(next).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(401);
+  });
+
+  it('accepts a configured password containing a colon', () => {
+    configService.get.mockImplementation(key => key === 'BULL_BOARD_USER' ? 'boardAdmin' : key === 'BULL_BOARD_PASSWORD' ? 'secret:with:colon' : undefined);
+    req.headers.authorization = `Basic ${Buffer.from('boardAdmin:secret:with:colon').toString('base64')}`;
+    middleware.use(req, res, next);
+    expect(next).toHaveBeenCalled();
+  });
 });

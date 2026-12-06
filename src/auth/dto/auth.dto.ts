@@ -4,6 +4,7 @@ import {
   IsOptional,
   IsString,
   MinLength,
+  Matches,
 } from 'class-validator';
 
 export class RegisterDto {
@@ -37,7 +38,7 @@ export class VerifyCodeDto {
 
   @IsString()
   @IsNotEmpty({ message: 'Код подтверждения обязателен' })
-  @MinLength(4, { message: 'Код должен содержать минимум 4 символа' })
+  @Matches(/^\d{6}$/, { message: 'Код должен содержать 6 цифр' })
   code!: string;
 }
 

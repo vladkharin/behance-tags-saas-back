@@ -13,6 +13,8 @@ describe('ScraperService', () => {
     prisma = {
       project: {
         findFirst: jest.fn(),
+        findUnique: jest.fn(),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
         findMany: jest.fn(),
         delete: jest.fn(),
         update: jest.fn(),
@@ -30,6 +32,7 @@ describe('ScraperService', () => {
         findMany: jest.fn(),
       },
       user: {
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
         findUnique: jest.fn(),
       },
     };
@@ -155,11 +158,12 @@ describe('ScraperService', () => {
     it('removes projectTag connection successfully', async () => {
       prisma.project.findFirst.mockResolvedValue({ id: 'p-1' });
       prisma.tag.findUnique.mockResolvedValue({ id: 't-1', name: 'branding' });
-      prisma.projectTag.deleteMany.mockResolvedValue({ count: 1 });
+      prisma.projectTag.updateMany.mockResolvedValue({ count: 1 });
 
       const res = await service.removeTagFromProject('p-1', 'u-1', 'branding');
       expect(res.success).toBe(true);
-      expect(prisma.projectTag.deleteMany).toHaveBeenCalledWith({
+      expect(prisma.projectTag.updateMany).toHaveBeenCalledWith({
+        data: { isActive: false, onChart: false },
         where: { projectId: 'p-1', tagId: 't-1' },
       });
     });
@@ -267,7 +271,8 @@ describe('ScraperService', () => {
     it('queues analysis for scheduled projects with positive tag balance', async () => {
       const mockProj = {
         id: 'p-scheduled-1',
-        user: { tagBalance: 50 },
+        user: { tagBalance: 50, plan: 'PRO_STREAM' },
+        tags: [{ tag: { name: 'design' } }],
       };
       prisma.project.findMany.mockResolvedValue([mockProj]);
       prisma.project.findFirst.mockResolvedValue(mockProj);
@@ -276,12 +281,10 @@ describe('ScraperService', () => {
       await service.handleScheduledAnalysis();
 
       expect(scraperQueue.add).toHaveBeenCalled();
-      expect(prisma.project.update).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: { id: 'p-scheduled-1' },
-          data: { lastAnalyzedAt: expect.any(Date) },
-        }),
-      );
+      expect(prisma.project.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+        data: { analysisStatus: 'PENDING', analysisError: null, lastAnalysisAttemptAt: expect.any(Date) },
+      }));
+      expect(prisma.project.update).not.toHaveBeenCalled();
     });
   });
 });

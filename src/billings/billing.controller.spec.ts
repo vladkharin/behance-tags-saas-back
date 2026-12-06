@@ -1,297 +1,84 @@
-import { Test, TestingModule } from '@nestjs/testing';
+import { BadRequestException, ConflictException, UnauthorizedException } from '@nestjs/common';
 import { BillingController } from './billing.controller';
-import { PrismaService } from '../prisma/prisma.service';
-import { RobokassaService } from './robokassa.service';
-import { LavaService } from './lava.service';
-import { ConfigService } from '@nestjs/config';
-import { BadRequestException, UnauthorizedException } from '@nestjs/common';
 
-describe('BillingController', () => {
-  let controller: BillingController;
-  let prisma: any;
-  let robokassa: any;
-  let lava: any;
-  let configService: any;
-
-  beforeEach(async () => {
-    prisma = {
-      user: {
-        findUnique: jest.fn(),
-        update: jest.fn(),
-      },
-      payment: {
-        create: jest.fn(),
-        findUnique: jest.fn(),
-        update: jest.fn(),
-      },
-      $transaction: jest.fn().mockImplementation((promises) => Promise.all(promises)),
-    };
-
-    robokassa = {
-      generatePaymentUrl: jest.fn().mockReturnValue('https://auth.robokassa.ru/test-url'),
-      verifySignature: jest.fn(),
-    };
-
-    lava = {
-      createInvoice: jest.fn(),
-    };
-
-    configService = {
-      get: jest.fn((key: string) => {
-        if (key === 'LAVA_OFFER_ID_DAILY_FRESH') return 'offer_daily_123';
-        if (key === 'LAVA_OFFER_ID_PRO_STREAM') return 'offer_pro_456';
-        if (key === 'LAVA_OFFER_ID_500') return 'offer_fuel_500';
-        if (key === 'LAVA_OFFER_ID_2000') return 'offer_fuel_2000';
-        if (key === 'LAVA_WEBHOOK_LOGIN') return 'lavaAdmin';
-        if (key === 'LAVA_WEBHOOK_PASSWORD') return 'secretLavaPass';
-        return null;
-      }),
-    };
-
-    const module: TestingModule = await Test.createTestingModule({
-      controllers: [BillingController],
-      providers: [
-        { provide: PrismaService, useValue: prisma },
-        { provide: RobokassaService, useValue: robokassa },
-        { provide: LavaService, useValue: lava },
-        { provide: ConfigService, useValue: configService },
-      ],
-    }).compile();
-
-    controller = module.get<BillingController>(BillingController);
+describe('Billing ownership and idempotency', () => {
+  let prisma: any, robo: any, lava: any, controller: BillingController;
+  const owner = '11111111-1111-4111-8111-111111111111';
+  const order = { id: 'payment-1', userId: owner, orderNumber: 23, provider: 'ROBOKASSA', status: 'PENDING', type: 'PLAN', targetName: 'DAILY_FRESH', amount: 390, currency: 'RUB' };
+  const callback = { InvId: '23', OutSum: '390.000000', SignatureValue: 'valid', shp_userId: owner, EMail: 'payer@example.com' };
+  const basic = 'Basic ' + Buffer.from('login:secret').toString('base64');
+  beforeEach(() => {
+    prisma = { user: { findUnique: jest.fn().mockResolvedValue({ id: owner, email: 'owner@example.com', isEmailVerified: true }), update: jest.fn() },
+      payment: { create: jest.fn().mockResolvedValue(order), findUnique: jest.fn().mockResolvedValue(order), update: jest.fn(), updateMany: jest.fn().mockResolvedValue({ count: 1 }) }, $transaction: jest.fn() };
+    prisma.$transaction.mockImplementation((fn: any) => fn(prisma));
+    robo = { generatePaymentUrl: jest.fn().mockReturnValue('https://auth.robokassa.ru/pay'), verifySignature: jest.fn().mockReturnValue(true) };
+    lava = { createInvoice: jest.fn().mockResolvedValue({ id: 'invoice-1', url: 'https://lava.top/pay' }) };
+    const config: any = { get: (key: string) => ({ LAVA_WEBHOOK_LOGIN: 'login', LAVA_WEBHOOK_PASSWORD: 'secret', LAVA_OFFER_ID_DAILY_FRESH: 'offer' })[key] };
+    controller = new BillingController(prisma, robo, lava, config);
   });
-
-  describe('createPayment', () => {
-    it('throws BadRequestException if user is not found', async () => {
-      prisma.user.findUnique.mockResolvedValue(null);
-
-      await expect(
-        controller.createPayment('non-existent-user', {
-          target: 'PRO_STREAM',
-          type: 'PLAN',
-          currency: 'RUB',
-        }),
-      ).rejects.toThrow(BadRequestException);
-    });
-
-    it('throws BadRequestException on invalid target plan', async () => {
-      prisma.user.findUnique.mockResolvedValue({ id: 'user-1' });
-
-      await expect(
-        controller.createPayment('user-1', {
-          target: 'INVALID_PLAN',
-          type: 'PLAN',
-          currency: 'RUB',
-        }),
-      ).rejects.toThrow(BadRequestException);
-    });
-
-    it('generates a valid Robokassa payment URL for RUB currency', async () => {
-      prisma.user.findUnique.mockResolvedValue({ id: 'user-1', email: 'test@example.com' });
-      prisma.payment.create.mockResolvedValue({
-        id: 'pay-123',
-        orderNumber: 42,
-        amount: 890,
-      });
-
-      const result = await controller.createPayment('user-1', {
-        target: 'PRO_STREAM',
-        type: 'PLAN',
-        currency: 'RUB',
-      });
-
-      expect(result).toEqual({ url: 'https://auth.robokassa.ru/test-url' });
-      expect(prisma.payment.create).toHaveBeenCalledWith(
-        expect.objectContaining({
-          data: expect.objectContaining({
-            userId: 'user-1',
-            amount: 890,
-            currency: 'RUB',
-            targetName: 'PRO_STREAM',
-          }),
-        }),
-      );
-    });
-
-    it('creates payment via Lava for USD currency', async () => {
-      prisma.user.findUnique.mockResolvedValue({ id: 'user-1', email: 'usd@example.com' });
-      lava.createInvoice.mockResolvedValue('https://lava.top/invoice/777');
-
-      const result = await controller.createPayment('user-1', {
-        target: 'DAILY_FRESH',
-        type: 'PLAN',
-        currency: 'USD',
-      });
-
-      expect(result).toEqual({ url: 'https://lava.top/invoice/777' });
-      expect(lava.createInvoice).toHaveBeenCalledWith(
-        'usd@example.com',
-        'offer_daily_123',
-        3.99,
-        'USD',
-      );
-    });
-
-    it('throws BadRequestException if Lava offer ID is missing in env', async () => {
-      prisma.user.findUnique.mockResolvedValue({ id: 'user-1', email: 'usd@example.com' });
-      configService.get.mockReturnValue(null); // No offer key
-
-      await expect(
-        controller.createPayment('user-1', {
-          target: 'PRO_STREAM',
-          type: 'PLAN',
-          currency: 'USD',
-        }),
-      ).rejects.toThrow(BadRequestException);
-    });
+  it('rejects an account switch after confirmation', async () => {
+    await expect(controller.createPayment(owner, { expectedUserId: 'other', target: 'DAILY_FRESH', type: 'PLAN', currency: 'RUB' })).rejects.toThrow(ConflictException);
+    expect(prisma.payment.create).not.toHaveBeenCalled();
   });
-
-  describe('robokassaResult (Webhook)', () => {
-    it('returns "bad sign" if signature verification fails', async () => {
-      robokassa.verifySignature.mockReturnValue(false);
-
-      const result = await controller.robokassaResult({
-        OutSum: '890.00',
-        InvId: '42',
-        SignatureValue: 'invalid_sign',
-        shp_userId: 'user-1',
-      });
-
-      expect(result).toBe('bad sign');
-    });
-
-    it('returns OK if payment already succeeded (idempotent)', async () => {
-      robokassa.verifySignature.mockReturnValue(true);
-      prisma.payment.findUnique.mockResolvedValue({
-        id: 'pay-123',
-        orderNumber: 42,
-        status: 'SUCCESS',
-      });
-
-      const result = await controller.robokassaResult({
-        OutSum: '890.00',
-        InvId: '42',
-        SignatureValue: 'valid_sign',
-        shp_userId: 'user-1',
-      });
-
-      expect(result).toBe('OK42');
-      expect(prisma.$transaction).not.toHaveBeenCalled();
-    });
-
-    it('successfully updates user plan to PRO_STREAM and returns OK42', async () => {
-      robokassa.verifySignature.mockReturnValue(true);
-      prisma.payment.findUnique.mockResolvedValue({
-        id: 'pay-123',
-        orderNumber: 42,
-        status: 'PENDING',
-        type: 'PLAN',
-        targetName: 'PRO_STREAM',
-        user: { id: 'user-1', plan: 'FREE' },
-      });
-
-      const result = await controller.robokassaResult({
-        OutSum: '890.00',
-        InvId: '42',
-        SignatureValue: 'valid_sign',
-        shp_userId: 'user-1',
-      });
-
-      expect(result).toBe('OK42');
-      expect(prisma.$transaction).toHaveBeenCalled();
-    });
+  it('binds the order to the confirmed owner and prefills email', async () => {
+    await controller.createPayment(owner, { expectedUserId: owner, target: 'DAILY_FRESH', type: 'PLAN', currency: 'RUB' });
+    expect(prisma.payment.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ userId: owner, amount: 390 }) }));
+    expect(robo.generatePaymentUrl).toHaveBeenCalledWith(owner, 390, 23, expect.any(String), 'owner@example.com');
   });
-
-  describe('lavaWebhook', () => {
-    const validAuthHeader = `Basic ${Buffer.from('lavaAdmin:secretLavaPass').toString('base64')}`;
-
-    it('throws UnauthorizedException if basic auth header is invalid', async () => {
-      await expect(
-        controller.lavaWebhook({ status: 'success' }, 'Basic invalid_base64'),
-      ).rejects.toThrow(UnauthorizedException);
+  it('requires a verified account', async () => {
+    prisma.user.findUnique.mockResolvedValue({ id: owner, isEmailVerified: false });
+    await expect(controller.createPayment(owner, { expectedUserId: owner, target: 'DAILY_FRESH', type: 'PLAN', currency: 'RUB' })).rejects.toThrow(BadRequestException);
+    expect(prisma.payment.create).not.toHaveBeenCalled();
+  });
+  it('ignores a bad signature without crediting', async () => {
+    robo.verifySignature.mockReturnValue(false);
+    expect(await controller.robokassaResult(callback)).toBe('bad sign');
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+  });
+  it.each([{ shp_userId: 'other' }, { OutSum: '1.000000' }, { OutSum: '390oops' }])('rejects mismatched callback %j', async (changes) => {
+    await expect(controller.robokassaResult({ ...callback, ...changes })).rejects.toThrow(BadRequestException);
+    expect(prisma.user.update).not.toHaveBeenCalled();
+  });
+  it('saves payer email but credits the immutable order owner', async () => {
+    expect(await controller.robokassaResult(callback)).toBe('OK23');
+    expect(prisma.payment.updateMany).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ payerEmail: 'payer@example.com', status: 'SUCCESS' }) }));
+    expect(prisma.user.update).toHaveBeenCalledWith(expect.objectContaining({ where: { id: owner } }));
+  });
+  it('credits once when callbacks compete', async () => {
+    let claimed = false;
+    prisma.payment.updateMany.mockImplementation(async ({ where }: any) => {
+      if (!where.status || claimed) return { count: 0 };
+      claimed = true; return { count: 1 };
     });
-
-    it('ignores webhook if status is not success', async () => {
-      const res = await controller.lavaWebhook(
-        { status: 'pending', email: 'test@example.com' },
-        validAuthHeader,
-      );
-      expect(res).toEqual({ status: 'ignored' });
-    });
-
-    it('returns success if transaction already processed (idempotent)', async () => {
-      prisma.payment.findUnique.mockResolvedValue({
-        id: 'pay-1',
-        externalId: 'tx-999',
-        status: 'SUCCESS',
-      });
-
-      const res = await controller.lavaWebhook(
-        { status: 'success', id: 'tx-999', email: 'test@example.com' },
-        validAuthHeader,
-      );
-
-      expect(res).toEqual({ status: 'success' });
-      expect(prisma.$transaction).not.toHaveBeenCalled();
-    });
-
-    it('returns error if user not found', async () => {
-      prisma.payment.findUnique.mockResolvedValue(null);
-      prisma.user.findUnique.mockResolvedValue(null);
-
-      const res = await controller.lavaWebhook(
-        { status: 'success', id: 'tx-100', email: 'nonexistent@example.com' },
-        validAuthHeader,
-      );
-
-      expect(res).toEqual({ status: 'error', message: 'User not found' });
-    });
-
-    it('successfully processes PRO_STREAM subscription from Lava webhook', async () => {
-      prisma.payment.findUnique.mockResolvedValue(null);
-      prisma.user.findUnique.mockResolvedValue({
-        id: 'u-lava',
-        email: 'lava_pro@example.com',
-        plan: 'FREE',
-      });
-
-      const res = await controller.lavaWebhook(
-        {
-          status: 'success',
-          id: 'tx-pro-1',
-          email: 'lava_pro@example.com',
-          offerId: 'offer_pro_456',
-          amount: 8.99,
-        },
-        validAuthHeader,
-      );
-
-      expect(res).toEqual({ status: 'success' });
-      expect(prisma.$transaction).toHaveBeenCalled();
-    });
-
-    it('successfully processes FUEL pack 500 from Lava webhook', async () => {
-      prisma.payment.findUnique.mockResolvedValue(null);
-      prisma.user.findUnique.mockResolvedValue({
-        id: 'u-lava-fuel',
-        email: 'fuel@example.com',
-        plan: 'DAILY_FRESH',
-        tagBalance: 200,
-      });
-
-      const res = await controller.lavaWebhook(
-        {
-          status: 'success',
-          id: 'tx-fuel-1',
-          email: 'fuel@example.com',
-          offerId: 'offer_fuel_500',
-          amount: 1.49,
-        },
-        validAuthHeader,
-      );
-
-      expect(res).toEqual({ status: 'success' });
-      expect(prisma.$transaction).toHaveBeenCalled();
-    });
+    await Promise.all([controller.robokassaResult(callback), controller.robokassaResult(callback)]);
+    expect(prisma.user.update).toHaveBeenCalledTimes(1);
+  });
+  it('does not repeat an already credited order', async () => {
+    prisma.payment.updateMany.mockResolvedValue({ count: 0 });
+    await controller.robokassaResult(callback);
+    expect(prisma.user.update).not.toHaveBeenCalled();
+  });
+  it('fuel does not reset or replace the subscription', async () => {
+    prisma.payment.findUnique.mockResolvedValue({ ...order, type: 'FUEL', targetName: '2000' });
+    await controller.robokassaResult(callback);
+    expect(prisma.user.update).toHaveBeenCalledWith({ where: { id: owner }, data: { tagBalance: { increment: 2000 } } });
+  });
+  it('links a Lava invoice to the order before returning its URL', async () => {
+    prisma.payment.create.mockResolvedValue({ ...order, provider: 'LAVA', amount: 3.99, currency: 'USD' });
+    expect(await controller.createPayment(owner, { expectedUserId: owner, target: 'DAILY_FRESH', type: 'PLAN', currency: 'USD' })).toEqual({ url: 'https://lava.top/pay' });
+    expect(prisma.payment.update).toHaveBeenCalledWith({ where: { id: order.id }, data: { externalId: 'invoice-1' } });
+  });
+  it('refuses an unlinked invoice rather than matching a user by email', async () => {
+    prisma.payment.findUnique.mockResolvedValue(null);
+    await expect(controller.lavaWebhook({ eventType: 'payment.success', contractId: 'unlinked', buyer: { email: 'owner@example.com' } }, basic)).rejects.toThrow(BadRequestException);
+    expect(prisma.user.update).not.toHaveBeenCalled();
+  });
+  it('Lava credits the order owner when buyer email differs', async () => {
+    prisma.payment.findUnique.mockResolvedValue({ ...order, provider: 'LAVA', externalId: 'invoice-1', amount: 3.99, currency: 'USD' });
+    await controller.lavaWebhook({ eventType: 'payment.success', contractId: 'invoice-1', amount: 3.99, currency: 'USD', buyer: { email: 'other@example.com' } }, basic);
+    expect(prisma.user.update).toHaveBeenCalledWith(expect.objectContaining({ where: { id: owner } }));
+  });
+  it('rejects an unauthenticated Lava notification', async () => {
+    await expect(controller.lavaWebhook({ eventType: 'payment.success' }, 'Basic invalid')).rejects.toThrow(UnauthorizedException);
   });
 });

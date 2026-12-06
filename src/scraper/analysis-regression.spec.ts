@@ -1,0 +1,102 @@
+import { ScraperService } from './scraper.service';
+
+describe('Analysis outcomes and recovery', () => {
+  let prisma: any;
+  let queue: any;
+  let service: ScraperService;
+  const project = () => ({ id: 'p1', behanceId: '123', userId: 'u1',
+    lastAnalyzedAt: new Date('2026-11-01'), user: { plan: 'PRO_STREAM', tagBalance: 50 },
+    tags: [{ tag: { name: 'design' }, tagId: 't1', currentRank: 4 }] });
+
+  beforeEach(() => {
+    prisma = {
+      project: { findUnique: jest.fn().mockResolvedValue(project()), findFirst: jest.fn().mockResolvedValue(project()),
+        update: jest.fn(), updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+      user: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+      tag: { upsert: jest.fn().mockResolvedValue({ id: 't1' }) },
+      projectTag: { upsert: jest.fn() },
+      tagPositionHistory: { findMany: jest.fn().mockResolvedValue([]), create: jest.fn() },
+    };
+    prisma.$transaction = jest.fn(callback => callback(prisma));
+    queue = { add: jest.fn(), getJobs: jest.fn().mockResolvedValue([]) };
+    service = new ScraperService(prisma, {} as any, queue);
+  });
+  afterEach(() => jest.useRealTimers());
+
+  it('does not fabricate a current history point from an old rank', async () => {
+    const history = await service.getProjectAnalyticsHistory('p1', 'u1');
+    expect(history.analytics).toEqual({});
+  });
+
+  it('releases orphaned tasks but preserves resumable BullMQ jobs', async () => {
+    queue.getJobs.mockResolvedValue([{ data: { projectId: 'live' } }]);
+    await service.onApplicationBootstrap();
+    expect(prisma.project.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { analysisStatus: { in: ['PENDING', 'PROCESSING'] }, id: { notIn: ['live'] } },
+      data: expect.objectContaining({ analysisStatus: 'FAILED' }),
+    }));
+  });
+
+  it('checks the full tag cost before queueing', async () => {
+    prisma.project.findFirst.mockResolvedValue({ ...project(), user: { plan: 'PRO_STREAM', tagBalance: 1 } });
+    await expect(service.queueProjectAnalysis('p1', 'u1', ['new tag'])).rejects.toThrow('Недостаточно проверок');
+    expect(queue.add).not.toHaveBeenCalled();
+  });
+
+  it('never exposes internal user fields through project details', async () => {
+    prisma.project.findFirst.mockResolvedValue({ ...project(), title: 'Design', url: '',
+      user: { plan: 'PRO_STREAM', tagBalance: 50, passwordHash: 'secret', verificationCode: '123456' } });
+    const details = await service.getSingleProjectAnalytics('p1', 'u1');
+    expect(details.activeProject).not.toHaveProperty('user');
+    expect(JSON.stringify(details)).not.toContain('secret');
+  });
+
+  function mockBrowser(fails: boolean) {
+    const page = { goto: jest.fn(), cookies: jest.fn().mockResolvedValue([{ name: 'bcp', value: 'test-cookie' }]),
+      evaluate: jest.fn().mockImplementation(async (fn, ...args) => {
+        // Execute the real browser callback against a malformed/valid GraphQL response.
+        const previousFetch = global.fetch;
+        global.fetch = jest.fn().mockResolvedValue({ ok: !fails,
+          json: async () => fails ? { errors: [{ message: 'denied' }] } : { data: { search: { nodes: [{ id: '123' }] } } } });
+        try { return await fn(...args); } finally { global.fetch = previousFetch; }
+      }) };
+    const browser = { close: jest.fn() };
+    jest.spyOn(service as any, 'initBrowser').mockResolvedValue({ page, browser });
+    jest.spyOn(service as any, 'fetchProjectStats').mockResolvedValue(null);
+    return browser;
+  }
+
+  it('does not charge or save ranks when Behance returns an error', async () => {
+    jest.useFakeTimers();
+    const browser = mockBrowser(true);
+    const analysis = service.analyzeProjectPositions('p1');
+    await jest.runAllTimersAsync();
+    await analysis;
+    expect(prisma.user.updateMany).not.toHaveBeenCalled();
+    expect(prisma.tagPositionHistory.create).not.toHaveBeenCalled();
+    expect(prisma.project.update).toHaveBeenLastCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ analysisStatus: 'FAILED' }),
+    }));
+    expect(browser.close).toHaveBeenCalledTimes(3);
+  });
+
+  it('charges only after valid results and commits status, date and history in one transaction', async () => {
+    jest.useFakeTimers();
+    mockBrowser(false);
+    const analysis = service.analyzeProjectPositions('p1');
+    await jest.runAllTimersAsync();
+    await analysis;
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+    expect(prisma.user.updateMany).toHaveBeenCalledWith({ where: { id: 'u1', tagBalance: { gte: 1 } }, data: { tagBalance: { decrement: 1 } } });
+    expect(prisma.tagPositionHistory.create).toHaveBeenCalledWith({ data: { projectId: 'p1', tagId: 't1', rank: 1 } });
+    expect(prisma.project.updateMany).toHaveBeenCalledWith(expect.objectContaining({ data: {
+      lastAnalyzedAt: expect.any(Date), analysisStatus: 'IDLE', analysisError: null,
+    } }));
+  });
+
+  it('does not charge a successfully completed job again after restart', async () => {
+    await service.analyzeProjectPositions('p1', undefined, new Date('2026-10-01').getTime());
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+    expect(prisma.user.updateMany).not.toHaveBeenCalled();
+  });
+});

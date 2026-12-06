@@ -3,6 +3,7 @@ import { PassportStrategy } from '@nestjs/passport';
 import { ExtractJwt, Strategy } from 'passport-jwt';
 import { PrismaService } from '../../prisma/prisma.service';
 import { ConfigService } from '@nestjs/config';
+import { jwtSecret } from '../jwt-secret';
 
 @Injectable()
 export class JwtStrategy extends PassportStrategy(Strategy) {
@@ -13,18 +14,21 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     super({
       jwtFromRequest: ExtractJwt.fromAuthHeaderAsBearerToken(),
       ignoreExpiration: false,
-      secretOrKey:
-        configService.get<string>('JWT_SECRET') ||
-        'behance_tags_saas_jwt_secret_key_default_development_only',
+      secretOrKey: jwtSecret(configService),
     });
   }
 
   async validate(payload: { sub: string; email: string }) {
+    await this.prisma.user.updateMany({
+      where: { id: payload.sub, plan: { not: 'FREE' }, planExpiresAt: { lte: new Date() } },
+      data: { plan: 'FREE', planExpiresAt: null },
+    });
     const user = await this.prisma.user.findUnique({
       where: { id: payload.sub },
+      select: { id: true, email: true, isEmailVerified: true },
     });
 
-    if (!user) {
+    if (!user || !user.isEmailVerified) {
       throw new UnauthorizedException('Пользователь не найден');
     }
 

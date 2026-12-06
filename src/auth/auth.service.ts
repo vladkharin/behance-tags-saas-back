@@ -5,12 +5,14 @@ import {
   Injectable,
   NotFoundException,
   UnauthorizedException,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { PrismaService } from '../prisma/prisma.service';
 import { ConfigService } from '@nestjs/config';
 import { MailService } from '../mail/mail.service';
 import * as bcrypt from 'bcrypt';
+import { randomInt } from 'crypto';
 import { RegisterDto, LoginDto, VerifyCodeDto, ResendCodeDto } from './dto/auth.dto';
 
 @Injectable()
@@ -35,7 +37,13 @@ export class AuthService {
   }
 
   private generateOtpCode(): string {
-    return Math.floor(100000 + Math.random() * 900000).toString();
+    return randomInt(100000, 1000000).toString();
+  }
+
+  private async sendCode(email: string, code: string, name?: string | null) {
+    if (!await this.mailService.sendVerificationCode(email, code, name || undefined)) {
+      throw new ServiceUnavailableException('Не удалось отправить код. Попробуйте позже.');
+    }
   }
 
   async register(dto: RegisterDto) {
@@ -54,8 +62,8 @@ export class AuthService {
       }
 
       // Если пользователь не завершил подтверждение ранее — обновляем пароль и отправляем новый код
-      await this.prisma.user.update({
-        where: { id: candidate.id },
+      const updated = await this.prisma.user.updateMany({
+        where: { id: candidate.id, isEmailVerified: false },
         data: {
           passwordHash,
           name: dto.name || candidate.name,
@@ -63,8 +71,9 @@ export class AuthService {
           verificationCodeExpires: expiresAt,
         },
       });
+      if (updated.count !== 1) throw new ConflictException('Почта уже подтверждена. Войдите с паролем.');
 
-      await this.mailService.sendVerificationCode(candidate.email, code, candidate.name || undefined);
+      await this.sendCode(candidate.email, code, candidate.name);
 
       return {
         requiresVerification: true,
@@ -84,7 +93,7 @@ export class AuthService {
       },
     });
 
-    await this.mailService.sendVerificationCode(user.email, code, user.name || undefined);
+    await this.sendCode(user.email, code, user.name);
 
     return {
       requiresVerification: true,
@@ -106,7 +115,7 @@ export class AuthService {
     }
 
     if (user.isEmailVerified) {
-      return this.generateToken(user.id, user.email);
+      throw new BadRequestException('Почта уже подтверждена. Войдите с паролем.');
     }
 
     if (!user.verificationCode || user.verificationCode !== code) {
@@ -118,8 +127,13 @@ export class AuthService {
     }
 
     // Успешная верификация
-    const updatedUser = await this.prisma.user.update({
-      where: { id: user.id },
+    const consumed = await this.prisma.user.updateMany({
+      where: {
+        id: user.id,
+        isEmailVerified: false,
+        verificationCode: code,
+        verificationCodeExpires: { gt: new Date() },
+      },
       data: {
         isEmailVerified: true,
         verificationCode: null,
@@ -127,7 +141,10 @@ export class AuthService {
       },
     });
 
-    return this.generateToken(updatedUser.id, updatedUser.email);
+    if (consumed.count !== 1) {
+      throw new BadRequestException('Код уже использован или срок его действия истёк.');
+    }
+    return this.generateToken(user.id, user.email);
   }
 
   async resendVerificationCode(dto: ResendCodeDto) {
@@ -165,7 +182,7 @@ export class AuthService {
       },
     });
 
-    await this.mailService.sendVerificationCode(user.email, code, user.name || undefined);
+    await this.sendCode(user.email, code, user.name);
 
     return {
       success: true,
@@ -205,7 +222,7 @@ export class AuthService {
         },
       });
 
-      await this.mailService.sendVerificationCode(user.email, code, user.name || undefined);
+      await this.sendCode(user.email, code, user.name);
 
       throw new ForbiddenException({
         statusCode: 403,

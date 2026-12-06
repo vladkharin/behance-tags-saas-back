@@ -40,6 +40,7 @@ describe('ScraperProcessor', () => {
       'p-1',
       'https://behance.net/gallery/123/case',
       'u-1',
+      undefined,
     );
   });
 
@@ -55,6 +56,7 @@ describe('ScraperProcessor', () => {
     expect(scraperService.analyzeProjectPositions).toHaveBeenCalledWith(
       'p-2',
       ['branding', 'design'],
+      undefined,
     );
   });
 

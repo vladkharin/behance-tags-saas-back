@@ -29,6 +29,9 @@ describe('AdminService', () => {
       },
     };
 
+    prisma.$queryRaw = jest.fn();
+    prisma.$transaction = jest.fn(callback => callback(prisma));
+
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         AdminService,
