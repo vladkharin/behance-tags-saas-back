@@ -18,7 +18,7 @@ image=$(docker compose config --format json | python3 -c 'import json,sys; print
 # This host uses Docker 28's legacy builder. Explicitly fail a future build
 # rather than silently dropping the cgroup/RAM limits in another builder.
 DOCKER_BUILDKIT=0 docker build --cgroup-parent=background.slice \
-  --memory=640m --memory-swap=896m --cpu-period=100000 --cpu-quota=75000 \
+  --memory=640m --memory-swap=896m --ulimit core=0:0 --cpu-period=100000 --cpu-quota=75000 \
   --tag "$image" .
 # Database and Redis limits are updated online by the resource policy;
 # never recreate stateful dependencies as a side effect of an API deploy.

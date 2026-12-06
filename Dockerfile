@@ -6,7 +6,7 @@ COPY package.json package-lock.json ./
 COPY vendor ./vendor
 RUN npm ci --ignore-scripts
 COPY . .
-RUN npx prisma generate && npm run build
+RUN npx prisma generate && NODE_OPTIONS=--max-old-space-size=480 npm run build
 
 FROM ghcr.io/puppeteer/puppeteer@sha256:72b163286a6d2fd8d2a0443e260673a0f9f5a0f0a55fb6250c060a6250828f30
 USER root
