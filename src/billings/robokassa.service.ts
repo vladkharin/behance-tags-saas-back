@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Injectable,
   Logger,
   ServiceUnavailableException,
@@ -13,16 +14,16 @@ export class RobokassaService {
   constructor(private config: ConfigService) {}
 
   private get isTest() {
-    return this.config.get('ROBO_IS_TEST') === '1';
+    return this.config.get<string>('ROBO_IS_TEST') === '1';
   }
 
   private get passwords() {
     const p1 = this.isTest
-      ? this.config.get('ROBO_TEST_PASSWORD_1')
-      : this.config.get('ROBO_PASSWORD_1');
+      ? this.config.get<string>('ROBO_TEST_PASSWORD_1')
+      : this.config.get<string>('ROBO_PASSWORD_1');
     const p2 = this.isTest
-      ? this.config.get('ROBO_TEST_PASSWORD_2')
-      : this.config.get('ROBO_PASSWORD_2');
+      ? this.config.get<string>('ROBO_TEST_PASSWORD_2')
+      : this.config.get<string>('ROBO_PASSWORD_2');
 
     return { p1, p2 };
   }
@@ -35,14 +36,34 @@ export class RobokassaService {
     desc: string,
     email?: string,
   ) {
-    const login = this.config.get('ROBO_MERCHANT_LOGIN');
+    const login = this.config.get<string>('ROBO_MERCHANT_LOGIN');
     const { p1, p2 } = this.passwords;
     if (!login || !p1 || !p2) {
       throw new ServiceUnavailableException('Оплата временно недоступна');
     }
 
-    // Формула: MerchantLogin:OutSum:InvId:Pass1:shp_userId=...
-    const signatureSource = `${login}:${amount}:${invId}:${p1}:shp_userId=${userId}`;
+    const cents = Math.round(amount * 100);
+    if (
+      !Number.isFinite(amount) ||
+      amount <= 0 ||
+      !Number.isSafeInteger(cents) ||
+      cents <= 0 ||
+      Math.abs(amount * 100 - cents) > 0.000001
+    ) {
+      throw new BadRequestException('Некорректная сумма платежа');
+    }
+    if (!desc.trim() || desc.length > 100) {
+      throw new BadRequestException('Некорректное наименование услуги');
+    }
+
+    const outSum = amount.toFixed(2);
+    const receipt = {
+      items: [{ name: desc, quantity: 1, sum: Number(outSum), tax: 'none' }],
+    };
+    // Receipt is URL-encoded BEFORE signing, as in Robokassa's PHP example.
+    // Omit sno so the merchant account's tax regime (including NPD) applies.
+    const encodedReceipt = encodeURIComponent(JSON.stringify(receipt));
+    const signatureSource = `${login}:${outSum}:${invId}:${encodedReceipt}:${p1}:shp_userId=${userId}`;
     const signature = crypto
       .createHash('md5')
       .update(signatureSource)
@@ -52,12 +73,21 @@ export class RobokassaService {
       `[Robokassa] Генерирую ссылку для User: ${userId}, InvId: ${invId}`,
     );
 
-    let url = `https://auth.robokassa.ru/Merchant/Index.aspx?MerchantLogin=${login}&OutSum=${amount}&InvId=${invId}&Description=${encodeURIComponent(desc)}&SignatureValue=${signature}&shp_userId=${userId}`;
+    const params = new URLSearchParams({
+      MerchantLogin: login,
+      OutSum: outSum,
+      InvId: String(invId),
+      Description: desc,
+      Receipt: encodedReceipt,
+      SignatureValue: signature,
+      shp_userId: userId,
+    });
+    if (this.isTest) params.set('isTest', '1');
+    if (email) params.set('Email', email);
 
-    if (this.isTest) url += '&isTest=1';
-    if (email) url += `&Email=${encodeURIComponent(email)}`;
-
-    return url;
+    // Query serialization is the second encoding layer: %7B becomes %257B.
+    // The gateway's query decoder recovers the exact Receipt used above.
+    return `https://auth.robokassa.ru/Merchant/Index.aspx?${params.toString()}`;
   }
 
   // Проверка подписи ответа (Webhook)

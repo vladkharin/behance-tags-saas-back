@@ -24,4 +24,17 @@ describe('Billing Constants & Plan Configs', () => {
     expect(FUEL_CONFIG['2000'].priceUsd).toBe(3.99);
     expect(FUEL_CONFIG['2000'].tags).toBe(2000);
   });
+  it('uses short, explicit Russian receipt descriptions for all four products', () => {
+    expect(PLANS_CONFIG.DAILY_FRESH.label).toContain('30 дней');
+    expect(PLANS_CONFIG.PRO_STREAM.label).toContain('30 дней');
+    expect(FUEL_CONFIG['500'].label).toContain('500 проверок тегов');
+    expect(FUEL_CONFIG['2000'].label).toContain('2000 проверок тегов');
+    for (const product of [
+      ...Object.values(PLANS_CONFIG),
+      ...Object.values(FUEL_CONFIG),
+    ]) {
+      expect(product.label).toMatch(/^BeRanked /);
+      expect(product.label.length).toBeLessThanOrEqual(100);
+    }
+  });
 });

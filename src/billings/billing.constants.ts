@@ -19,14 +19,14 @@ export const PLANS_CONFIG: Record<string, PlanConfig> = {
     priceRub: 390,
     priceUsd: 3.99,
     tags: 1500,
-    label: 'Daily Fresh Plan',
+    label: 'BeRanked Daily Fresh - доступ на 30 дней',
     envOfferKey: 'LAVA_OFFER_ID_DAILY_FRESH',
   },
   PRO_STREAM: {
     priceRub: 890,
     priceUsd: 8.99,
     tags: 6000,
-    label: 'Pro Stream Plan',
+    label: 'BeRanked Pro Stream - доступ на 30 дней',
     envOfferKey: 'LAVA_OFFER_ID_PRO_STREAM',
   },
 };
@@ -36,14 +36,14 @@ export const FUEL_CONFIG: Record<string, FuelConfig> = {
     priceRub: 149,
     priceUsd: 1.49,
     tags: 500,
-    label: 'Fuel Pack 500',
+    label: 'BeRanked Fuel - 500 проверок тегов',
     envOfferKey: 'LAVA_OFFER_ID_500',
   },
   '2000': {
     priceRub: 390,
     priceUsd: 3.99,
     tags: 2000,
-    label: 'Fuel Pack 2000',
+    label: 'BeRanked Fuel - 2000 проверок тегов',
     envOfferKey: 'LAVA_OFFER_ID_2000',
   },
 };
