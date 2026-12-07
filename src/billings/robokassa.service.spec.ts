@@ -2,32 +2,234 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { RobokassaService } from './robokassa.service';
 import { ConfigService } from '@nestjs/config';
 import * as crypto from 'crypto';
+import { FUEL_CONFIG, PLANS_CONFIG } from './billing.constants';
 
 describe('RobokassaService', () => {
   let service: RobokassaService;
-  let config: any;
+  let config: { get: jest.Mock<string | undefined, [string]> };
 
   beforeEach(async () => {
+    config = {
+      get: jest.fn((key: string) => {
+        const values: Record<string, string> = {
+          ROBO_MERCHANT_LOGIN: 'test_merchant',
+          ROBO_PASSWORD_1: 'pass1',
+          ROBO_PASSWORD_2: 'pass2',
+          ROBO_IS_TEST: '0',
+        };
+        return values[key];
+      }),
+    };
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         RobokassaService,
         {
           provide: ConfigService,
-          useValue: {
-            get: jest.fn((key: string) => {
-              if (key === 'ROBO_MERCHANT_LOGIN') return 'test_merchant';
-              if (key === 'ROBO_PASSWORD_1') return 'pass1';
-              if (key === 'ROBO_PASSWORD_2') return 'pass2';
-              if (key === 'ROBO_IS_TEST') return '0';
-              return null;
-            }),
-          },
+          useValue: config,
         },
       ],
     }).compile();
 
     service = module.get<RobokassaService>(RobokassaService);
-    config = module.get(ConfigService);
+  });
+
+  interface FiscalReceipt {
+    items: Array<{ name: string; quantity: number; sum: number; tax: string }>;
+  }
+  const decodeReceipt = (value: string): FiscalReceipt =>
+    JSON.parse(decodeURIComponent(value)) as FiscalReceipt;
+
+  describe('Fiscal receipt at invoice creation', () => {
+    const products = [
+      {
+        key: 'DAILY_FRESH',
+        config: PLANS_CONFIG.DAILY_FRESH,
+        price: '390.00',
+        name: 'BeRanked Daily Fresh - доступ на 30 дней',
+      },
+      {
+        key: 'PRO_STREAM',
+        config: PLANS_CONFIG.PRO_STREAM,
+        price: '890.00',
+        name: 'BeRanked Pro Stream - доступ на 30 дней',
+      },
+      {
+        key: '500',
+        config: FUEL_CONFIG['500'],
+        price: '149.00',
+        name: 'BeRanked Fuel - 500 проверок тегов',
+      },
+      {
+        key: '2000',
+        config: FUEL_CONFIG['2000'],
+        price: '390.00',
+        name: 'BeRanked Fuel - 2000 проверок тегов',
+      },
+    ];
+
+    // Reconstruct the provider's signature from the transmitted parameters,
+    // not from the service's receipt builder or implementation variables.
+    const signQuery = (params: URLSearchParams, password = 'pass1') =>
+      crypto
+        .createHash('md5')
+        .update(
+          `${params.get('MerchantLogin')}:${params.get('OutSum')}:${params.get('InvId')}:${params.get('Receipt')}:${password}:shp_userId=${params.get('shp_userId')}`,
+        )
+        .digest('hex');
+
+    it.each(products)(
+      'includes a complete signed receipt for $key',
+      ({ config: product, price, name }) => {
+        const url = new URL(
+          service.generatePaymentUrl(
+            'invoice-owner',
+            product.priceRub,
+            124,
+            product.label,
+            'owner@example.test',
+          ),
+        );
+        expect(url.origin + url.pathname).toBe(
+          'https://auth.robokassa.ru/Merchant/Index.aspx',
+        );
+        const params = url.searchParams; // HTTP query decoding removes the transport layer.
+        expect(params.get('OutSum')).toBe(price);
+        expect(params.get('InvId')).toBe('124');
+        expect(params.get('shp_userId')).toBe('invoice-owner');
+        expect(params.get('Email')).toBe('owner@example.test');
+        expect(params.get('Description')).toBe(name);
+        const encodedReceipt = params.get('Receipt')!;
+        expect(encodedReceipt).toMatch(/^%7B%22items%22/);
+        expect(url.search).toContain('Receipt=%257B%2522items%2522');
+        const receipt = decodeReceipt(encodedReceipt);
+        expect(receipt).toEqual({
+          items: [{ name, quantity: 1, sum: Number(price), tax: 'none' }],
+        });
+        expect(receipt).not.toHaveProperty('sno');
+        expect(name.length).toBeLessThanOrEqual(100); // Description is stricter than Receipt's 128.
+        expect(params.get('SignatureValue')).toBe(signQuery(params));
+        expect(params.has('isTest')).toBe(false);
+        expect(params.has('IsWithoutFreeSale')).toBe(false);
+      },
+    );
+
+    it('matches the encoded Receipt shown in the official PHP POST example', () => {
+      const encoded =
+        '%7B%22items%22%3A%5B%7B%22name%22%3A%22product%22%2C%22quantity%22%3A1%2C%22sum%22%3A8.96%2C%22tax%22%3A%22none%22%7D%5D%7D';
+      const params = new URL(
+        service.generatePaymentUrl('owner-1', 8.96, 12345, 'product'),
+      ).searchParams;
+      expect(params.get('Receipt')).toBe(encoded);
+      expect(params.get('OutSum')).toBe('8.96');
+      expect(params.get('SignatureValue')).toBe(
+        crypto
+          .createHash('md5')
+          .update(
+            `test_merchant:8.96:12345:${encoded}:pass1:shp_userId=owner-1`,
+          )
+          .digest('hex'),
+      );
+      // Signing raw JSON or the twice-encoded query component is not equivalent.
+      const raw = decodeURIComponent(encoded);
+      expect(params.get('SignatureValue')).not.toBe(
+        crypto
+          .createHash('md5')
+          .update(`test_merchant:8.96:12345:${raw}:pass1:shp_userId=owner-1`)
+          .digest('hex'),
+      );
+      expect(params.get('SignatureValue')).not.toBe(
+        crypto
+          .createHash('md5')
+          .update(
+            `test_merchant:8.96:12345:${encodeURIComponent(encoded)}:pass1:shp_userId=owner-1`,
+          )
+          .digest('hex'),
+      );
+    });
+
+    it('keeps the order owner and contact intact through query encoding', () => {
+      const owner = 'owner/with?reserved&characters=1';
+      const params = new URL(
+        service.generatePaymentUrl(
+          owner,
+          149.25,
+          125,
+          'Тестовая услуга',
+          'test+receipt@example.test',
+        ),
+      ).searchParams;
+      expect(params.get('shp_userId')).toBe(owner);
+      expect(params.get('Email')).toBe('test+receipt@example.test');
+      expect(params.get('OutSum')).toBe('149.25');
+      expect(decodeReceipt(params.get('Receipt')!).items[0].sum).toBe(149.25);
+      expect(params.get('SignatureValue')).toBe(signQuery(params));
+    });
+
+    it('binds the signature to the receipt contents and order owner', () => {
+      const params = new URL(
+        service.generatePaymentUrl(
+          'owner-1',
+          390,
+          125,
+          PLANS_CONFIG.DAILY_FRESH.label,
+        ),
+      ).searchParams;
+      const original = params.get('SignatureValue');
+      const receipt = decodeReceipt(params.get('Receipt')!);
+      receipt.items[0].sum = 1;
+      params.set('Receipt', encodeURIComponent(JSON.stringify(receipt)));
+      expect(signQuery(params)).not.toBe(original);
+      const ownerParams = new URL(
+        service.generatePaymentUrl(
+          'owner-1',
+          390,
+          125,
+          PLANS_CONFIG.DAILY_FRESH.label,
+        ),
+      ).searchParams;
+      ownerParams.set('shp_userId', 'owner-2');
+      expect(signQuery(ownerParams)).not.toBe(original);
+    });
+
+    it('uses test credentials for the receipt signature only when test mode is configured', () => {
+      const configured = config.get.getMockImplementation()!;
+      config.get.mockImplementation(
+        (key: string) =>
+          ({
+            ROBO_IS_TEST: '1',
+            ROBO_TEST_PASSWORD_1: 'test-pass1',
+            ROBO_TEST_PASSWORD_2: 'test-pass2',
+          })[key] ?? configured(key),
+      );
+      const params = new URL(
+        service.generatePaymentUrl(
+          'test-owner',
+          390,
+          126,
+          PLANS_CONFIG.DAILY_FRESH.label,
+        ),
+      ).searchParams;
+      expect(params.get('isTest')).toBe('1');
+      expect(params.get('SignatureValue')).toBe(
+        signQuery(params, 'test-pass1'),
+      );
+      expect(params.get('SignatureValue')).not.toBe(signQuery(params, 'pass1'));
+    });
+
+    it.each([NaN, Infinity, -1, 0, 1e-9, 3.999])(
+      'rejects invalid monetary amount %s before producing a gateway URL',
+      (amount) => {
+        expect(() =>
+          service.generatePaymentUrl('owner-1', amount, 127, 'Услуга'),
+        ).toThrow('Некорректная сумма платежа');
+      },
+    );
+
+    it('rejects a name longer than the payment Description limit', () => {
+      expect(() =>
+        service.generatePaymentUrl('owner-1', 390, 128, 'я'.repeat(101)),
+      ).toThrow('Некорректное наименование услуги');
+    });
   });
 
   describe('Signature Verification', () => {
@@ -38,7 +240,7 @@ describe('RobokassaService', () => {
       ).toThrow('Оплата временно недоступна');
     });
     it('rejects invoice creation when callback password is missing', () => {
-      const configured = config.get.getMockImplementation();
+      const configured = config.get.getMockImplementation()!;
       config.get.mockImplementation((key: string) =>
         key === 'ROBO_PASSWORD_2' ? undefined : configured(key),
       );
