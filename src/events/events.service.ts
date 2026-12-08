@@ -1,3 +1,4 @@
+import { summarizeInteractions, validCtaPlacement } from './interactions';
 import {
   cleanLanding,
   cleanVisitor,
@@ -5,6 +6,7 @@ import {
   validSource,
 } from './acquisition';
 import {
+  BadRequestException,
   Injectable,
   Logger,
   NotFoundException,
@@ -27,7 +29,8 @@ export type Milestone =
   | 'MAIL_ACCEPTED'
   | 'MAIL_FAILED'
   | 'PAGE_VISIT'
-  | 'SCAN_FAILED';
+  | 'SCAN_FAILED'
+  | 'CTA_CLICK';
 
 // A cohort is new accounts with a recorded registration. Background scans are
 // explicitly marked and never interpreted as a visit or report view.
@@ -304,6 +307,62 @@ export class EventsService {
     return { success: true };
   }
 
+  async cta(
+    rawVisitorId: string,
+    path: string,
+    source: string,
+    cta: string,
+    landingPath?: string,
+    internal = false,
+  ) {
+    const visitorId = cleanVisitor(rawVisitorId);
+    if (
+      !visitorId ||
+      !validSource(source) ||
+      !validCtaPlacement(path, cta) ||
+      (landingPath != null && !cleanLanding(landingPath))
+    ) {
+      throw new BadRequestException('Некорректное событие CTA');
+    }
+    try {
+      const sticky = await this.prisma.productEvent.findFirst({
+        where: { visitorId, isInternal: true },
+        select: { id: true },
+      });
+      await this.prisma.productEvent.createMany({
+        data: [
+          {
+            name: 'CTA_CLICK',
+            visitorId,
+            entityId: `${path}#${cta}`,
+            source,
+            landingPath: cleanLanding(landingPath),
+            attributionKind: 'client-click',
+            isInternal: internal === true || !!sticky,
+            dedupeKey: `cta-v1:${visitorId}:${path}:${cta}`,
+          },
+        ],
+        skipDuplicates: true,
+      });
+      // Insert precedes the sticky update so dedupe/concurrent ordinary clicks
+      // cannot acknowledge an internal marker without persisting it.
+      if (internal === true) {
+        const marked = await this.prisma.productEvent.updateMany({
+          where: { visitorId },
+          data: { isInternal: true },
+        });
+        if (!marked.count) throw new Error('Internal marker was not persisted');
+      }
+    } catch {
+      this.logger.error('Could not persist CTA interaction');
+      if (internal === true)
+        throw new ServiceUnavailableException(
+          'Не удалось подтвердить исключение аналитики. Повторите позже.',
+        );
+    }
+    return { success: true };
+  }
+
   async funnel() {
     const now = new Date(),
       since = new Date(now.getTime() - 30 * 86400000);
@@ -340,6 +399,7 @@ export class EventsService {
               OR: [
                 { name: 'PAGE_VISIT' },
                 { name: 'REGISTERED' },
+                { name: 'CTA_CLICK' },
                 { isInternal: true },
               ],
             },
@@ -434,6 +494,13 @@ export class EventsService {
             cohort.filter((user) =>
               user.productEvents.some((event) => event.name === 'REGISTERED'),
             ),
+          ),
+          interactions: summarizeInteractions(
+            observations,
+            users.filter((user) => !excluded.has(user.id)),
+            internalVisitors,
+            since,
+            now,
           ),
           acquisition: {
             ...acquisition,

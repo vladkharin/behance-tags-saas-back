@@ -1,0 +1,124 @@
+import {
+  BadRequestException,
+  ServiceUnavailableException,
+} from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { PrismaService } from '../prisma/prisma.service';
+import { EventsService } from './events.service';
+type Insert = { data: Record<string, unknown>[]; skipDuplicates: boolean };
+const visitorId = '11111111-1111-4111-8111-111111111111';
+function setup() {
+  const productEvent = {
+    findFirst: jest
+      .fn<Promise<{ id: string } | null>, [unknown]>()
+      .mockResolvedValue(null),
+    createMany: jest
+      .fn<Promise<{ count: number }>, [Insert]>()
+      .mockResolvedValue({ count: 1 }),
+    updateMany: jest
+      .fn<Promise<{ count: number }>, [unknown]>()
+      .mockResolvedValue({ count: 1 }),
+  };
+  const service = new EventsService(
+    { productEvent } as unknown as PrismaService,
+    new ConfigService(),
+  );
+  return { service, productEvent };
+}
+describe('CTA persistence boundary', () => {
+  it('inserts only a versioned CTA with a unique-browser key and no free payload', async () => {
+    const { service, productEvent } = setup();
+    await service.cta(
+      visitorId,
+      '/guides/case',
+      'google',
+      'guide_register',
+      '/',
+    );
+    await service.cta(
+      visitorId,
+      '/guides/case',
+      'campaign',
+      'guide_register',
+      '/plans',
+    );
+    const first = productEvent.createMany.mock.calls[0][0];
+    expect(first).toEqual({
+      data: [
+        {
+          name: 'CTA_CLICK',
+          visitorId,
+          entityId: '/guides/case#guide_register',
+          source: 'google',
+          landingPath: '/',
+          attributionKind: 'client-click',
+          isInternal: false,
+          dedupeKey: `cta-v1:${visitorId}:/guides/case:guide_register`,
+        },
+      ],
+      skipDuplicates: true,
+    });
+    expect(productEvent.createMany.mock.calls[1][0].data[0].dedupeKey).toBe(
+      first.data[0].dedupeKey,
+    );
+    expect(productEvent.updateMany).not.toHaveBeenCalled();
+    expect(productEvent.findFirst.mock.calls).toEqual([
+      [{ where: { visitorId, isInternal: true }, select: { id: true } }],
+      [{ where: { visitorId, isInternal: true }, select: { id: true } }],
+    ]);
+  });
+  it('fails strict validation before persistence', async () => {
+    const { service, productEvent } = setup();
+    for (const [path, cta] of [
+      ['/demo', 'landing_register'],
+      ['/?utm_source=private', 'landing_demo'],
+      ['/', 'arbitrary-text'],
+    ])
+      await expect(
+        service.cta(visitorId, path, 'direct', cta, '/'),
+      ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      service.cta(visitorId, '/', 'referrer@example.test', 'landing_demo', '/'),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(productEvent.createMany).not.toHaveBeenCalled();
+  });
+  it('updates only sticky internal flags after dedupe and confirms persistence', async () => {
+    const { service, productEvent } = setup();
+    productEvent.createMany.mockResolvedValue({ count: 0 });
+    await service.cta(visitorId, '/', 'direct', 'landing_demo', '/', true);
+    expect(productEvent.updateMany).toHaveBeenCalledWith({
+      where: { visitorId },
+      data: { isInternal: true },
+    });
+    expect(productEvent.updateMany.mock.invocationCallOrder[0]).toBeGreaterThan(
+      productEvent.createMany.mock.invocationCallOrder[0],
+    );
+    productEvent.findFirst.mockResolvedValue({ id: 'earlier-internal-marker' });
+    await service.cta(
+      visitorId,
+      '/demo',
+      'direct',
+      'demo_register',
+      '/',
+      false,
+    );
+    expect(productEvent.createMany.mock.calls[1][0].data[0].isInternal).toBe(
+      true,
+    );
+  });
+  it('keeps ordinary collection best-effort but never gives a false internal acknowledgement', async () => {
+    const { service, productEvent } = setup();
+    productEvent.createMany.mockRejectedValue(new Error('offline'));
+    await expect(
+      service.cta(visitorId, '/', 'direct', 'landing_demo', '/'),
+    ).resolves.toEqual({ success: true });
+    await expect(
+      service.cta(visitorId, '/', 'direct', 'landing_demo', '/', true),
+    ).rejects.toBeInstanceOf(ServiceUnavailableException);
+    productEvent.createMany.mockResolvedValue({ count: 0 });
+    productEvent.updateMany.mockResolvedValue({ count: 0 });
+    await expect(
+      service.cta(visitorId, '/', 'direct', 'landing_demo', '/', true),
+    ).rejects.toBeInstanceOf(ServiceUnavailableException);
+  });
+});
