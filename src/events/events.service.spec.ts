@@ -31,6 +31,23 @@ describe('Product measurement', () => {
     expect(result.paidUsers).toBe(1); // Payment can precede activation.
     expect(summarizeCohort([]).stages[0].conversion).toBeNull();
   });
+  it('never includes explicitly test-mode payments in the compatible legacy paid counter', () => {
+    const result = summarizeCohort([
+      {
+        id: 'test',
+        createdAt: at(0),
+        productEvents: [
+          { name: 'REGISTERED', createdAt: at(0) },
+          {
+            name: 'PAYMENT_COMPLETED',
+            source: 'robokassa-test',
+            createdAt: at(1),
+          },
+        ],
+      },
+    ]);
+    expect(result.paidUsers).toBe(0);
+  });
   it('never counts another account’s or unfinished report', async () => {
     const prisma = {
       project: { findFirst: jest.fn().mockResolvedValue(null) },

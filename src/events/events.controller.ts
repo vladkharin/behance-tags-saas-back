@@ -1,18 +1,33 @@
+import { ACQUISITION_SOURCES, PUBLIC_LANDING_PATTERN } from './acquisition';
 import { Body, Controller, Get, Post, UseGuards } from '@nestjs/common';
-import { IsUUID, IsIn, Matches, MaxLength } from 'class-validator';
+import {
+  IsUUID,
+  IsIn,
+  Matches,
+  MaxLength,
+  IsOptional,
+  IsBoolean,
+  IsString,
+} from 'class-validator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { AdminGuard } from '../admin/guards/admin.guard';
 import { CurrentUser } from '../common/decorators/user.decorator';
 import { Throttle } from '@nestjs/throttler';
 import { EventsService } from './events.service';
-class VisitDto {
+export class VisitDto {
   @IsUUID() visitorId!: string;
   @MaxLength(200)
   @Matches(
     /^\/(?:tags(?:\/[a-z0-9-]+)?|guides(?:\/[a-z0-9-]+)?|plans|help|demo|auth)?$/,
   )
   path!: string;
-  @IsIn(['direct', 'google', 'yandex', 'referral']) source!: string;
+  @IsIn(ACQUISITION_SOURCES) source!: string;
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  @Matches(PUBLIC_LANDING_PATTERN)
+  landingPath?: string;
+  @IsOptional() @IsBoolean() internal?: boolean;
 }
 class ReportViewedDto {
   @IsUUID() projectId!: string;
@@ -23,7 +38,13 @@ export class EventsController {
   @Post('events/visit')
   @Throttle({ default: { limit: 20, ttl: 60000 } })
   visit(@Body() dto: VisitDto) {
-    return this.events.visit(dto.visitorId, dto.path, dto.source);
+    return this.events.visit(
+      dto.visitorId,
+      dto.path,
+      dto.source,
+      dto.landingPath,
+      dto.internal,
+    );
   }
   @Post('events/report-viewed')
   @UseGuards(JwtAuthGuard)

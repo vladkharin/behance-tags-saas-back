@@ -153,6 +153,9 @@ export class BillingController {
         data: [
           {
             name: 'PAYMENT_COMPLETED',
+            source: payment.provider === 'ROBOKASSA'
+              ? this.configService.get<string>('ROBO_IS_TEST') === '1' ? 'robokassa-test' : 'robokassa-live'
+              : 'lava',
             userId: payment.userId,
             entityId: payment.id,
             dedupeKey: `payment:${payment.id}`,

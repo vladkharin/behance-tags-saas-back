@@ -117,7 +117,7 @@ export class AuthService {
       throw error;
     }
 
-    await this.events?.record('REGISTERED', user.id, user.id, dto.acquisitionSource || 'unknown', undefined, dto.visitorId);
+    await this.events?.registered(user, dto);
     await this.sendCode(user.email, code, user.name);
 
     return {

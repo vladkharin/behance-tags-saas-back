@@ -1,4 +1,15 @@
-import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import {
+  cleanLanding,
+  cleanVisitor,
+  summarizeAcquisition,
+  validSource,
+} from './acquisition';
+import {
+  Injectable,
+  Logger,
+  NotFoundException,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../prisma/prisma.service';
 import { randomUUID } from 'node:crypto';
@@ -24,7 +35,7 @@ export function summarizeCohort(
   users: {
     id: string;
     createdAt: Date;
-    productEvents: { name: string; createdAt: Date }[];
+    productEvents: { name: string; createdAt: Date; source?: string }[];
   }[],
 ) {
   const counts = FUNNEL_STAGES.map(() => 0);
@@ -42,7 +53,11 @@ export function summarizeCohort(
       counts[i]++;
       previous = event.createdAt.getTime();
     }
-    if (user.productEvents.some((e) => e.name === 'PAYMENT_COMPLETED'))
+    if (
+      user.productEvents.some(
+        (e) => e.name === 'PAYMENT_COMPLETED' && e.source !== 'robokassa-test',
+      )
+    )
       paidUsers++;
   }
   return {
@@ -107,57 +122,339 @@ export class EventsService {
     return { success: true };
   }
 
-  async visit(visitorId: string, path: string, source: string) {
-    await this.record(
-      'PAGE_VISIT',
-      undefined,
-      path,
-      source,
-      `visit:${visitorId}:${path}`,
-      visitorId,
+  private exclusions() {
+    return new Set(
+      [
+        'dom.craft.digital@gmail.com',
+        ...(this.config.get<string>('ANALYTICS_EXCLUDED_EMAILS') || '').split(
+          ',',
+        ),
+        ...(this.config.get<string>('ADMIN_EMAILS') || '').split(','),
+      ]
+        .map((value) => value.trim().toLowerCase())
+        .filter(Boolean),
     );
+  }
+
+  private knownInternal(email: string) {
+    const normalized = email.trim().toLowerCase();
+    return (
+      this.exclusions().has(normalized) ||
+      normalized.startsWith('dom.craft.digital+')
+    );
+  }
+
+  async registered(
+    user: { id: string; email: string; createdAt: Date },
+    context: {
+      visitorId?: string;
+      acquisitionSource?: string;
+      acquisitionLandingPath?: string;
+      analyticsInternal?: boolean;
+    },
+  ) {
+    try {
+      const visitorId = cleanVisitor(context.visitorId);
+      await this.prisma.$transaction(
+        async (tx) => {
+          // Serialize claims across application processes; the follower still gets
+          // a REGISTERED event, with no visitor attribution attached.
+          if (visitorId)
+            await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${visitorId}, 0))`;
+          const existing = await tx.productEvent.findFirst({
+            where: { name: 'REGISTERED', userId: user.id },
+          });
+          const explicitInternal =
+            context.analyticsInternal === true ||
+            this.knownInternal(user.email);
+          if (existing) {
+            if (explicitInternal && visitorId)
+              await tx.productEvent.updateMany({
+                where: { visitorId },
+                data: { isInternal: true },
+              });
+            return;
+          }
+          const claimed = visitorId
+            ? await tx.productEvent.findFirst({
+                where: { name: 'REGISTERED', visitorId },
+              })
+            : null;
+          const sticky = visitorId
+            ? await tx.productEvent.findFirst({
+                where: { visitorId, isInternal: true },
+                select: { id: true },
+              })
+            : null;
+          const page =
+            visitorId && !claimed
+              ? await tx.productEvent.findFirst({
+                  where: {
+                    name: 'PAGE_VISIT',
+                    visitorId,
+                    attributionKind: 'observed-visit',
+                    landingPath: { not: null },
+                    createdAt: { lte: user.createdAt },
+                  },
+                  orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+                })
+              : null;
+          const observed =
+            page &&
+            validSource(page.source) &&
+            cleanLanding(page.landingPath) &&
+            user.createdAt.getTime() - page.createdAt.getTime() <=
+              30 * 86400000;
+          const declared =
+            !claimed &&
+            visitorId &&
+            validSource(context.acquisitionSource) &&
+            cleanLanding(context.acquisitionLandingPath);
+          const isInternal = explicitInternal || !!sticky;
+          await tx.productEvent.createMany({
+            data: [
+              {
+                name: 'REGISTERED',
+                userId: user.id,
+                entityId: user.id,
+                visitorId: !claimed ? visitorId : null,
+                source: observed
+                  ? page.source
+                  : declared
+                    ? context.acquisitionSource!
+                    : 'unknown',
+                landingPath: observed
+                  ? page.landingPath
+                  : declared
+                    ? cleanLanding(context.acquisitionLandingPath)
+                    : null,
+                attributionKind: observed
+                  ? 'observed-visit'
+                  : declared
+                    ? 'client-declared'
+                    : 'unknown',
+                isInternal,
+                dedupeKey: `REGISTERED:${user.id}:${user.id}`,
+              },
+            ],
+            skipDuplicates: true,
+          });
+          if (isInternal && visitorId)
+            await tx.productEvent.updateMany({
+              where: { visitorId },
+              data: { isInternal: true },
+            });
+        },
+        { isolationLevel: 'ReadCommitted', timeout: 10000 },
+      );
+    } catch {
+      this.logger.error('Could not persist registration attribution');
+    }
+  }
+
+  async visit(
+    rawVisitorId: string,
+    path: string,
+    source: string,
+    landingPath?: string,
+    internal = false,
+  ) {
+    try {
+      const visitorId = cleanVisitor(rawVisitorId);
+      const cleanPath = cleanLanding(path);
+      if (!visitorId || !cleanPath || !validSource(source)) {
+        if (internal === true) throw new Error('Invalid internal marker');
+        return { success: true };
+      }
+      const landing = cleanLanding(landingPath);
+      const sticky = await this.prisma.productEvent.findFirst({
+        where: { visitorId, isInternal: true },
+        select: { id: true },
+      });
+      await this.prisma.productEvent.createMany({
+        data: [
+          {
+            name: 'PAGE_VISIT',
+            visitorId,
+            entityId: cleanPath,
+            source,
+            landingPath: landing,
+            attributionKind: landing ? 'observed-visit' : null,
+            isInternal: internal === true || !!sticky,
+            dedupeKey: `${landing ? 'visit-v2' : 'visit'}:${visitorId}:${cleanPath}`,
+          },
+        ],
+        skipDuplicates: true,
+      });
+      // Do this after insert: a competing unflagged insert may have won dedupe.
+      if (internal === true) {
+        const marked = await this.prisma.productEvent.updateMany({
+          where: { visitorId },
+          data: { isInternal: true },
+        });
+        if (!marked.count) throw new Error('Internal marker was not persisted');
+      }
+    } catch {
+      this.logger.error('Could not persist page observation');
+      if (internal === true)
+        throw new ServiceUnavailableException(
+          'Не удалось подтвердить исключение аналитики. Повторите позже.',
+        );
+    }
     return { success: true };
   }
 
   async funnel() {
-    const since = new Date(Date.now() - 30 * 86400000);
-    const exclusions = [
-      'dom.craft.digital@gmail.com',
-      ...(this.config.get<string>('ANALYTICS_EXCLUDED_EMAILS') || '').split(
-        ',',
-      ),
-      ...(this.config.get<string>('ADMIN_EMAILS') || '').split(','),
-    ]
-      .map((e) => e.trim().toLowerCase())
-      .filter(Boolean);
-    const users = await this.prisma.user.findMany({
-      where: {
-        createdAt: { gte: since },
-        email: { notIn: exclusions },
-        NOT: { email: { startsWith: 'dom.craft.digital+' } },
-        productEvents: { some: { name: 'REGISTERED' } },
+    const now = new Date(),
+      since = new Date(now.getTime() - 30 * 86400000);
+    return this.prisma.$transaction(
+      async (tx) => {
+        await tx.$executeRawUnsafe('SET TRANSACTION READ ONLY');
+        const [users, observations, first] = await Promise.all([
+          tx.user.findMany({
+            select: {
+              id: true,
+              email: true,
+              createdAt: true,
+              productEvents: {
+                where: {
+                  name: { in: [...FUNNEL_STAGES, 'PAYMENT_COMPLETED'] },
+                  OR: [{ createdAt: { gte: since } }, { name: 'REGISTERED' }],
+                },
+                select: {
+                  id: true,
+                  name: true,
+                  createdAt: true,
+                  source: true,
+                  entityId: true,
+                  visitorId: true,
+                  landingPath: true,
+                  attributionKind: true,
+                  isInternal: true,
+                },
+              },
+            },
+          }),
+          tx.productEvent.findMany({
+            where: {
+              OR: [
+                { name: 'PAGE_VISIT' },
+                { name: 'REGISTERED' },
+                { isInternal: true },
+              ],
+            },
+            select: {
+              id: true,
+              name: true,
+              userId: true,
+              createdAt: true,
+              source: true,
+              entityId: true,
+              visitorId: true,
+              landingPath: true,
+              attributionKind: true,
+              isInternal: true,
+            },
+          }),
+          tx.productEvent.findFirst({
+            orderBy: { createdAt: 'asc' },
+            select: { createdAt: true },
+          }),
+        ]);
+        const knownIds = new Set(
+          users
+            .filter((user) => this.knownInternal(user.email))
+            .map((user) => user.id),
+        );
+        const internalVisitors = new Set<string>();
+        for (const event of observations) {
+          const id = cleanVisitor(event.visitorId);
+          if (
+            id &&
+            (event.isInternal ||
+              (event.name === 'REGISTERED' &&
+                event.userId &&
+                knownIds.has(event.userId)))
+          )
+            internalVisitors.add(id);
+        }
+        const excluded = new Set(
+          users
+            .filter(
+              (user) =>
+                knownIds.has(user.id) ||
+                user.productEvents.some(
+                  (event) =>
+                    event.name === 'REGISTERED' &&
+                    (event.isInternal ||
+                      (!!event.visitorId &&
+                        internalVisitors.has(event.visitorId))),
+                ),
+            )
+            .map((user) => user.id),
+        );
+        const cohort = users.filter(
+          (user) =>
+            user.createdAt >= since &&
+            user.createdAt <= now &&
+            !excluded.has(user.id),
+        );
+        const pages = observations.filter(
+          (event) => event.name === 'PAGE_VISIT',
+        );
+        const trafficBySource = new Map<string, Set<string>>();
+        for (const event of pages) {
+          const id = cleanVisitor(event.visitorId);
+          if (
+            event.createdAt < since ||
+            event.createdAt > now ||
+            !id ||
+            internalVisitors.has(id)
+          )
+            continue;
+          if (!trafficBySource.has(event.source))
+            trafficBySource.set(event.source, new Set());
+          trafficBySource.get(event.source)!.add(id);
+        }
+        const acquisition = summarizeAcquisition(
+          pages,
+          users.filter((user) => !excluded.has(user.id)),
+          internalVisitors,
+          since,
+          now,
+        );
+        return {
+          since,
+          traffic: [...trafficBySource].map(([source, ids]) => ({
+            source,
+            sessions: ids.size,
+          })),
+          trackingSince: first?.createdAt || null,
+          ...summarizeCohort(
+            cohort.filter((user) =>
+              user.productEvents.some((event) => event.name === 'REGISTERED'),
+            ),
+          ),
+          acquisition: {
+            ...acquisition,
+            internalExcludedUsers: users.filter(
+              (user) =>
+                user.createdAt >= since &&
+                user.createdAt <= now &&
+                excluded.has(user.id),
+            ).length,
+            legacyVisitEventsInWindow: pages.filter(
+              (event) =>
+                event.createdAt >= since &&
+                event.createdAt <= now &&
+                event.attributionKind === null &&
+                !event.isInternal &&
+                (!event.visitorId || !internalVisitors.has(event.visitorId)),
+            ).length,
+          },
+        };
       },
-      select: {
-        id: true,
-        createdAt: true,
-        productEvents: {
-          where: { name: { in: [...FUNNEL_STAGES, 'PAYMENT_COMPLETED'] } },
-          select: { name: true, createdAt: true },
-        },
-      },
-    });
-    const first = await this.prisma.productEvent.findFirst({
-      orderBy: { createdAt: 'asc' },
-      select: { createdAt: true },
-    });
-    const traffic = await this.prisma.$queryRaw<
-      { source: string; sessions: number }[]
-    >`SELECT source, COUNT(DISTINCT "visitorId")::int AS sessions FROM "ProductEvent" WHERE name = 'PAGE_VISIT' AND "createdAt" >= ${since} GROUP BY source`;
-    return {
-      since,
-      traffic,
-      trackingSince: first?.createdAt || null,
-      ...summarizeCohort(users),
-    };
+      { isolationLevel: 'RepeatableRead', timeout: 15000 },
+    );
   }
 }

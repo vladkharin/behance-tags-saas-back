@@ -155,9 +155,13 @@ model ProductEvent {
   user User? @relation(fields: [userId], references: [id], onDelete: Cascade)
   entityId String?
   visitorId String?
+  landingPath String?
+  attributionKind String?
+  isInternal Boolean @default(false)
   source String @default("server")
   dedupeKey String @unique
   createdAt DateTime @default(now())
+  @@index([visitorId, name, createdAt])
   @@index([userId, name, createdAt])
   @@index([name, createdAt])
 }
