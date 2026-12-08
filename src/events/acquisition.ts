@@ -7,7 +7,11 @@ export const ACQUISITION_SOURCES = [
 ] as const;
 export const PUBLIC_LANDING_PATTERN =
   /^\/(?:tags(?:\/[a-z0-9-]+)?|guides(?:\/[a-z0-9-]+)?|plans|help|demo|auth)?$/;
-export type AttributionKind = 'observed-visit' | 'client-declared' | 'unknown';
+export type AttributionKind =
+  | 'observed-visit'
+  | 'client-declared'
+  | 'unknown'
+  | 'client-click';
 export const cleanLanding = (value: unknown): string | null =>
   typeof value === 'string' &&
   value.length <= 200 &&
