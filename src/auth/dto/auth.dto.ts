@@ -1,4 +1,8 @@
 import {
+  ACQUISITION_SOURCES,
+  PUBLIC_LANDING_PATTERN,
+} from '../../events/acquisition';
+import {
   IsEmail,
   IsNotEmpty,
   IsOptional,
@@ -7,11 +11,20 @@ import {
   Matches,
   IsUUID,
   IsIn,
+  IsBoolean,
+  MaxLength,
 } from 'class-validator';
 
 export class RegisterDto {
   @IsOptional() @IsUUID() visitorId?: string;
-  @IsOptional() @IsIn(['direct', 'google', 'yandex', 'referral']) acquisitionSource?: string;
+  @IsOptional() @IsIn(ACQUISITION_SOURCES) acquisitionSource?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  @Matches(PUBLIC_LANDING_PATTERN)
+  acquisitionLandingPath?: string;
+  @IsOptional() @IsBoolean() analyticsInternal?: boolean;
 
   @IsEmail({}, { message: 'Некорректный формат email' })
   @IsNotEmpty({ message: 'Email обязателен' })

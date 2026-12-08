@@ -162,6 +162,13 @@ describe('Billing ownership and idempotency', () => {
       expect.objectContaining({ where: { id: owner } }),
     );
   });
+  it.each([['0', 'robokassa-live'], ['1', 'robokassa-test']])('labels confirmed Robokassa payment analytics for mode %s', async (mode, source) => {
+    controller = new BillingController(prisma, robo, lava, { get: (key: string) => key === 'ROBO_IS_TEST' ? mode : undefined } as any);
+    expect(await controller.robokassaResult(callback)).toBe('OK23');
+    expect(prisma.productEvent.createMany).toHaveBeenCalledWith({ data: [{ name: 'PAYMENT_COMPLETED', source, userId: owner, entityId: order.id, dedupeKey: `payment:${order.id}` }], skipDuplicates: true });
+    expect(prisma.user.update).toHaveBeenCalledWith(expect.objectContaining({where:{id:owner}}));
+  });
+
   it('credits once when callbacks compete', async () => {
     let claimed = false;
     prisma.payment.updateMany.mockImplementation(async ({ where }: any) => {
@@ -247,6 +254,7 @@ describe('Billing ownership and idempotency', () => {
     expect(prisma.user.update).toHaveBeenCalledWith(
       expect.objectContaining({ where: { id: owner } }),
     );
+    expect(prisma.productEvent.createMany).toHaveBeenCalledWith({data:[{name:'PAYMENT_COMPLETED',source:'lava',userId:owner,entityId:order.id,dedupeKey:`payment:${order.id}`}],skipDuplicates:true});
   });
   it('rejects an unauthenticated Lava notification', async () => {
     await expect(
