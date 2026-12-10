@@ -93,6 +93,8 @@ partitioned by the initial source and landing, with totals recomputed from count
 | Field | Meaning |
 | --- | --- |
 | visitors | Distinct eligible client UUIDs whose first new observation is in the window, after exclusions |
+| tagHelperPrepared | Eligible visitor UUIDs with a first recorded prepare action after their observed first visit |
+| tagHelperCopied | Eligible visitor UUIDs with a first recorded copy action after their observed first visit |
 | registered | First eligible registration linked to each visitor, after its observation |
 | emailVerified | Recorded server verification after registration |
 | projectAdded | Recorded project creation after verification |
@@ -108,6 +110,12 @@ first project does not prevent a later project becoming the first successful
 one. A scan cannot borrow another project's add event. `source:user` means the
 request's account context, not a proved external human. A scheduled scan is a
 technical success, not a visit or report view.
+
+The additive helper counters are independent usage measurements, not registration
+stages or inputs to conversion rates. Their endpoint, fixed metadata, dedupe,
+temporal limits and no-visit behavior are described in [TAG_HELPER.md](TAG_HELPER.md).
+Utility use does not create CTA events, alter first-touch source/landing or
+require a new schema/migration.
 
 Payment confirmations are tagged in the existing settlement transaction:
 `robokassa-live`, `robokassa-test`, or `lava`. New acquisition paid metrics accept

@@ -76,6 +76,8 @@ describe('First-touch acquisition cohorts', () => {
           source: 'dsgners',
           landingPath: '/',
           visitors: 1,
+          tagHelperPrepared: 0,
+          tagHelperCopied: 0,
           registered: 1,
           emailVerified: 1,
           projectAdded: 1,

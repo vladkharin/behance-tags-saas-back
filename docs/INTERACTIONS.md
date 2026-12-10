@@ -6,6 +6,11 @@ unchanged. This projection measures associations after recorded CTA requests;
 it does not establish a causal effect, count all button presses, or identify
 unique people.
 
+The guide's tag helper uses the separate [TAG_HELPER.md](TAG_HELPER.md) endpoint
+and fixed utility events. Prepare/copy actions do not create CTA_CLICK records or
+increase `interactions` rows; their independent acquisition usage counters are not
+new registration or scan stages.
+
 ## Collection
 
 `POST /events/cta` is public and throttled to 20 requests per 60 seconds under the
