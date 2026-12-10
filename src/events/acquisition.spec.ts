@@ -47,6 +47,79 @@ const summary = (
 ) => summarizeAcquisition(pages, users, internal, since, now);
 
 describe('First-touch acquisition cohorts', () => {
+  it.each(['robokassa-live', 'lava'])(
+    'retains a dsgners first touch through ordered server milestones and a %s confirmation',
+    (paymentSource) => {
+      const observed = page({ source: 'dsgners', landingPath: '/' });
+      const registered = {
+        ...registration(),
+        source: 'dsgners',
+        landingPath: '/',
+      };
+      const account = user([
+        registered,
+        event('EMAIL_VERIFIED', -8),
+        event('PROJECT_ADDED', -7, { entityId: 'own-project' }),
+        event('SCAN_FAILED', -6.5, { entityId: 'own-project' }),
+        event('SCAN_COMPLETED', -6, { entityId: 'other-project' }),
+        event('SCAN_COMPLETED', -5, { entityId: 'own-project' }),
+        event('SCAN_COMPLETED', -4, { entityId: 'own-project' }),
+        event('PAYMENT_COMPLETED', -3, { source: paymentSource }),
+        event('PAYMENT_COMPLETED', -2, { source: paymentSource }),
+      ]);
+      const result = summary(
+        [observed, page({ createdAt: at(-8), source: 'google' })],
+        [account],
+      );
+      expect(result.groups).toEqual([
+        {
+          source: 'dsgners',
+          landingPath: '/',
+          visitors: 1,
+          registered: 1,
+          emailVerified: 1,
+          projectAdded: 1,
+          firstScan: 1,
+          paidUsers: 1,
+          paidAfterFirstScan: 1,
+          visitToRegistrationPct: 100,
+          registrationToFirstScanPct: 100,
+          firstScanToPaymentPct: 100,
+        },
+      ]);
+      expect(result.totals).toMatchObject({
+        visitors: 1,
+        registered: 1,
+        firstScan: 1,
+        paidUsers: 1,
+        paidAfterFirstScan: 1,
+      });
+      expect(summary([observed], [account], new Set([uuid])).groups).toEqual(
+        [],
+      );
+      const testOnly = user([
+        ...account.productEvents.filter((e) => e.name !== 'PAYMENT_COMPLETED'),
+        event('PAYMENT_COMPLETED', -3, { source: 'robokassa-test' }),
+      ]);
+      expect(summary([observed], [testOnly]).totals).toMatchObject({
+        firstScan: 1,
+        paidUsers: 0,
+        paidAfterFirstScan: 0,
+      });
+    },
+  );
+  it('does not reattribute an existing google first touch to a later dsgners visit', () => {
+    const result = summary(
+      [page(), page({ createdAt: at(-8), source: 'dsgners' })],
+      [user([registration()])],
+    );
+    expect(result.groups).toHaveLength(1);
+    expect(result.groups[0]).toMatchObject({
+      source: 'google',
+      visitors: 1,
+      registered: 1,
+    });
+  });
   it('deduplicates pageviews and milestones; counts paid-before-scan independently', () => {
     const result = summary(
       [

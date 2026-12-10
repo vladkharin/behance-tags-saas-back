@@ -9,7 +9,7 @@ accounting revenue. Client-side source labels remain untrusted measurements.
 
 `POST /events/visit` accepts existing `visitorId` (UUID), `path`, and `source`, plus
 optional `landingPath` and boolean `internal`. Supported source labels are
-`direct`, `google`, `yandex`, `referral`, `campaign`. Paths are bounded to 200
+`direct`, `google`, `yandex`, `referral`, `campaign`, `dsgners`. Paths are bounded to 200
 characters and the public `/`, `/tags[/slug]`, `/guides[/slug]`, `/plans`, `/help`,
 `/demo`, `/auth` routes; full URLs, queries, fragments and email characters are
 rejected. No referrer URLs, UTM values, IPs, user agents, emails, passwords or OTPs
@@ -39,6 +39,26 @@ blocked or arrived after signup, valid client declarations may be retained as
 `client-declared`. They do not manufacture a PAGE_VISIT or enter the observed
 visitor cohort. Missing context is `unknown`. A telemetry failure does not block
 registration or verification.
+
+### Fixed article source: dsgners
+
+The frontend classifies only the exact marked combination
+`utm_source=dsgners&utm_medium=article&utm_campaign=behance-stats-20261210`
+as `dsgners`, captured with the existing first-touch context. The backend accepts
+that fixed source label for visits, optional registration context and CTA events.
+The frontend sends only the label; unknown UTM fields submitted by another client
+are stripped by the validation whitelist and are not forwarded or stored. Other
+campaign markings continue to use `campaign` under the frontend classifier. Source labels are
+untrusted client declarations, not proof of a real visit from the publication.
+
+This additional category does not change the 30-day model, overwrite an earlier
+source/landing, or reclassify historical `campaign`/`referral` observations.
+Registration still prefers the earliest eligible observed visit over client
+fallback; missing visit transport stays client-declared and unattributed in the
+observed cohort. QA exclusion, server milestone ordering and qualifying live
+payment confirmation rules apply identically. No schema migration or backfill is
+needed. Older clients may keep sending existing categories or omit signup context.
+Deploy backend support before the frontend starts sending the new category.
 
 ## Internal and QA exclusion
 

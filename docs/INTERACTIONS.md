@@ -13,7 +13,7 @@ existing request-address policy. It accepts:
 
 - `visitorId`: client UUID, with the same validation as visits;
 - `path`: current allowlisted public path, max 200 characters;
-- `source`: `direct`, `google`, `yandex`, `referral` or `campaign` from the saved
+- `source`: `direct`, `google`, `yandex`, `referral`, `campaign` or `dsgners` from the saved
   first-touch context;
 - optional `landingPath`: the saved first-touch public path, with the same bounds;
 - optional boolean `internal`;
@@ -52,6 +52,13 @@ for an account, or changes acquisition source/landing metadata. An explicit
 as the visit opt-out already does. Flags are sticky. Internal insert/mark failures
 return HTTP 503 rather than falsely acknowledging persistence. Ordinary telemetry
 failures remain best-effort and must not interrupt navigation or signup.
+
+The fixed `dsgners` label is accepted from the existing first-touch context, as
+described in [ACQUISITION.md](ACQUISITION.md). It adds no CTA names or placements,
+UTM fields, new attribution rule, historical reclassification or schema migration.
+An existing first touch is not replaced when a later marked article link is used;
+all source labels remain forgeable client measurements. CTA source context does
+not itself establish a visit or make a registration enter the observed cohort.
 
 ## Read projection
 

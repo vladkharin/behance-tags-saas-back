@@ -1,6 +1,8 @@
 import { validate } from 'class-validator';
+import { BadRequestException, ValidationPipe } from '@nestjs/common';
 import { RegisterDto } from '../auth/dto/auth.dto';
-import { VisitDto } from './events.controller';
+import { CtaDto, VisitDto } from './events.controller';
+import { ACQUISITION_SOURCES, validSource } from './acquisition';
 describe('Acquisition boundary DTOs', () => {
   it('accepts legacy clients and optional new client fields including campaign', async () => {
     expect(
@@ -49,5 +51,82 @@ describe('Acquisition boundary DTOs', () => {
       'acquisitionLandingPath',
       'analyticsInternal',
     ]);
+  });
+  it('accepts each fixed source, including dsgners, through the production pipe for visits, signup and CTA', async () => {
+    const pipe = new ValidationPipe({
+      whitelist: true,
+      transform: true,
+      forbidNonWhitelisted: false,
+      transformOptions: { enableImplicitConversion: true },
+    });
+    for (const source of ACQUISITION_SOURCES) {
+      expect(validSource(source)).toBe(true);
+      for (const metatype of [VisitDto, CtaDto, RegisterDto]) {
+        const dto = (await pipe.transform(
+          {
+            visitorId: '11111111-1111-4111-8111-111111111111',
+            path: '/',
+            source,
+            landingPath: '/',
+            cta: 'landing_register',
+            email: 'reader@example.test',
+            password: 'password',
+            acquisitionSource: source,
+            acquisitionLandingPath: '/',
+            utm_source: 'dsgners',
+            utm_medium: 'article',
+            utm_campaign: 'behance-stats-20261210',
+          },
+          { type: 'body', metatype },
+        )) as VisitDto | RegisterDto;
+        expect(dto).toBeInstanceOf(metatype);
+        expect(dto).not.toHaveProperty('utm_source');
+        expect(dto).not.toHaveProperty('utm_medium');
+        expect(dto).not.toHaveProperty('utm_campaign');
+        if (dto instanceof RegisterDto)
+          expect(dto.acquisitionSource).toBe(source);
+        else expect(dto.source).toBe(source);
+      }
+    }
+    // The attribution fields remain optional for pre-measurement signup clients.
+    await expect(
+      pipe.transform(
+        { email: 'reader@example.test', password: 'password' },
+        { type: 'body', metatype: RegisterDto },
+      ),
+    ).resolves.toBeInstanceOf(RegisterDto);
+  });
+  it('rejects arbitrary or decorated sources without widening the category into free text', async () => {
+    const pipe = new ValidationPipe({
+      whitelist: true,
+      transform: true,
+      forbidNonWhitelisted: false,
+      transformOptions: { enableImplicitConversion: true },
+    });
+    for (const source of [
+      'DSGNERS',
+      'dsgners ',
+      'dsgners.ru',
+      'newsletter',
+      'https://dsgners.com/?email=private@example.test',
+      'utm_source=dsgners&utm_medium=article',
+    ]) {
+      expect(validSource(source)).toBe(false);
+      for (const metatype of [VisitDto, CtaDto, RegisterDto])
+        await expect(
+          pipe.transform(
+            {
+              visitorId: '11111111-1111-4111-8111-111111111111',
+              path: '/',
+              source,
+              cta: 'landing_register',
+              email: 'reader@example.test',
+              password: 'password',
+              acquisitionSource: source,
+            },
+            { type: 'body', metatype },
+          ),
+        ).rejects.toBeInstanceOf(BadRequestException);
+    }
   });
 });
