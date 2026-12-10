@@ -47,13 +47,17 @@ const summary = (
 ) => summarizeAcquisition(pages, users, internal, since, now);
 
 describe('First-touch acquisition cohorts', () => {
-  it.each(['robokassa-live', 'lava'])(
-    'retains a dsgners first touch through ordered server milestones and a %s confirmation',
-    (paymentSource) => {
-      const observed = page({ source: 'dsgners', landingPath: '/' });
+  it.each([
+    ['dsgners', 'robokassa-live'],
+    ['dsgners', 'lava'],
+    ['behance', 'robokassa-live'],
+  ])(
+    'retains a %s first touch through ordered server milestones and a %s confirmation',
+    (source, paymentSource) => {
+      const observed = page({ source, landingPath: '/' });
       const registered = {
         ...registration(),
-        source: 'dsgners',
+        source,
         landingPath: '/',
       };
       const account = user([
@@ -73,7 +77,7 @@ describe('First-touch acquisition cohorts', () => {
       );
       expect(result.groups).toEqual([
         {
-          source: 'dsgners',
+          source,
           landingPath: '/',
           visitors: 1,
           tagHelperPrepared: 0,

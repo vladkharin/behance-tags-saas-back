@@ -9,7 +9,7 @@ accounting revenue. Client-side source labels remain untrusted measurements.
 
 `POST /events/visit` accepts existing `visitorId` (UUID), `path`, and `source`, plus
 optional `landingPath` and boolean `internal`. Supported source labels are
-`direct`, `google`, `yandex`, `referral`, `campaign`, `dsgners`. Paths are bounded to 200
+`direct`, `google`, `yandex`, `referral`, `campaign`, `dsgners`, `behance`. Paths are bounded to 200
 characters and the public `/`, `/tags[/slug]`, `/guides[/slug]`, `/plans`, `/help`,
 `/demo`, `/auth` routes; full URLs, queries, fragments and email characters are
 rejected. No referrer URLs, UTM values, IPs, user agents, emails, passwords or OTPs
@@ -59,6 +59,22 @@ observed cohort. QA exclusion, server milestone ordering and qualifying live
 payment confirmation rules apply identically. No schema migration or backfill is
 needed. Older clients may keep sending existing categories or omit signup context.
 Deploy backend support before the frontend starts sending the new category.
+
+### Fixed portfolio source: behance
+
+The single planned BeRanked UI/UX case uses the exact unique marker combination
+`utm_source=behance&utm_medium=portfolio&utm_campaign=beranked-uiux-20261210`.
+Only that combination is classified as `behance` by the frontend; each key must
+occur once. Partial, duplicated or other campaign markings remain `campaign`.
+This category does not label all Behance referral traffic or prove that a visitor
+actually came from Behance. The backend accepts only the fixed label for existing
+visit, registration, CTA and helper contexts; raw UTM values are not persisted.
+
+The original eligible first touch remains authoritative for 30 days. A later
+portfolio click does not overwrite an existing source/landing; no historical
+`referral`/`campaign` rows are reclassified. QA exclusions, client-declared fallback,
+utility/CTA separation and server milestone/payment rules stay unchanged. No
+migration or backfill is required; deploy backend support before the frontend.
 
 ## Internal and QA exclusion
 

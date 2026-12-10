@@ -127,6 +127,8 @@ describe('Acquisition persistence boundaries', () => {
   it.each([
     ['dsgners', 'google'],
     ['google', 'dsgners'],
+    ['behance', 'dsgners'],
+    ['google', 'behance'],
   ])(
     'keeps the first observed %s source over a later %s declaration',
     async (firstSource, declaredSource) => {
