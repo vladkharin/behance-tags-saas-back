@@ -124,6 +124,75 @@ describe('Acquisition persistence boundaries', () => {
     });
     expect(productEvent.createMany).toHaveBeenCalledTimes(1);
   });
+  it.each([
+    ['dsgners', 'google'],
+    ['google', 'dsgners'],
+  ])(
+    'keeps the first observed %s source over a later %s declaration',
+    async (firstSource, declaredSource) => {
+      const { service, productEvent } = setup();
+      await service.visit(visitorId, '/', firstSource, '/');
+      expect(productEvent.createMany.mock.calls[0][0].data[0]).toMatchObject({
+        name: 'PAGE_VISIT',
+        source: firstSource,
+        landingPath: '/',
+        attributionKind: 'observed-visit',
+      });
+      productEvent.createMany.mockClear();
+      productEvent.findFirst.mockImplementation((value) =>
+        Promise.resolve(
+          (value as { where: { name?: string } }).where.name === 'PAGE_VISIT'
+            ? {
+                id: 'first-page',
+                source: firstSource,
+                landingPath: '/',
+                createdAt: new Date('2026-12-08T09:00:00Z'),
+              }
+            : null,
+        ),
+      );
+      await service.registered(user, {
+        visitorId,
+        acquisitionSource: declaredSource,
+        acquisitionLandingPath: '/plans',
+      });
+      expect(productEvent.createMany.mock.calls[0][0].data[0]).toMatchObject({
+        name: 'REGISTERED',
+        source: firstSource,
+        landingPath: '/',
+        attributionKind: 'observed-visit',
+      });
+      const pageQuery = productEvent.findFirst.mock.calls
+        .map(
+          ([value]) => value as { where: { name?: string }; orderBy?: unknown },
+        )
+        .find((query) => query.where.name === 'PAGE_VISIT');
+      expect(pageQuery?.orderBy).toEqual([{ createdAt: 'asc' }, { id: 'asc' }]);
+    },
+  );
+  it('retains a dsgners declaration as fallback without inventing a visit or bypassing QA', async () => {
+    const { service, productEvent } = setup();
+    await service.registered(
+      { ...user, email: 'qa@example.test' },
+      {
+        visitorId,
+        acquisitionSource: 'dsgners',
+        acquisitionLandingPath: '/',
+      },
+    );
+    expect(productEvent.createMany).toHaveBeenCalledTimes(1);
+    expect(productEvent.createMany.mock.calls[0][0].data[0]).toMatchObject({
+      name: 'REGISTERED',
+      source: 'dsgners',
+      landingPath: '/',
+      attributionKind: 'client-declared',
+      isInternal: true,
+    });
+    expect(productEvent.updateMany).toHaveBeenCalledWith({
+      where: { visitorId },
+      data: { isInternal: true },
+    });
+  });
   it('never overwrites attribution on registration retries and absorbs DB errors', async () => {
     const { service, productEvent, transaction } = setup();
     productEvent.findFirst.mockResolvedValue({

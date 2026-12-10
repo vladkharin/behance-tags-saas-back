@@ -4,6 +4,7 @@ export const ACQUISITION_SOURCES = [
   'yandex',
   'referral',
   'campaign',
+  'dsgners',
 ] as const;
 export const PUBLIC_LANDING_PATTERN =
   /^\/(?:tags(?:\/[a-z0-9-]+)?|guides(?:\/[a-z0-9-]+)?|plans|help|demo|auth)?$/;

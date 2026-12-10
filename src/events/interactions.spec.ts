@@ -63,6 +63,20 @@ const report = (
 ) => summarizeInteractions(events, users, internal, since, now);
 
 describe('Unique-browser CTA interactions', () => {
+  it('accepts dsgners CTA context without creating acquisition observations', () => {
+    const clicks = [click({ source: 'dsgners' })];
+    const accountWithScan = account(afterRegistration);
+    accountWithScan.productEvents[0].source = 'dsgners';
+    expect(report(clicks, [accountWithScan]).rows[0]).toMatchObject({
+      visitors: 1,
+      registered: 1,
+      firstScan: 1,
+    });
+    expect(
+      summarizeAcquisition(clicks, [accountWithScan], new Set(), since, now)
+        .totals.visitors,
+    ).toBe(0);
+  });
   it('deduplicates browsers and repeated scans; links only recorded CTA clicks', () => {
     const result = report(
       [click(), click({ createdAt: at(-9.5) })],
