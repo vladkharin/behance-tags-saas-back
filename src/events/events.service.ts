@@ -1,5 +1,10 @@
 import { summarizeInteractions, validCtaPlacement } from './interactions';
 import {
+  isTagHelperAction,
+  TAG_HELPER_EVENTS,
+  TAG_HELPER_PATH,
+} from './tag-helper';
+import {
   cleanLanding,
   cleanVisitor,
   summarizeAcquisition,
@@ -30,7 +35,9 @@ export type Milestone =
   | 'MAIL_FAILED'
   | 'PAGE_VISIT'
   | 'SCAN_FAILED'
-  | 'CTA_CLICK';
+  | 'CTA_CLICK'
+  | 'TAG_HELPER_PREPARED'
+  | 'TAG_HELPER_COPIED';
 
 // A cohort is new accounts with a recorded registration. Background scans are
 // explicitly marked and never interpreted as a visit or report view.
@@ -363,6 +370,60 @@ export class EventsService {
     return { success: true };
   }
 
+  async tagHelper(
+    rawVisitorId: string,
+    path: string,
+    source: string,
+    action: string,
+    landingPath?: string,
+    internal = false,
+  ) {
+    const visitorId = cleanVisitor(rawVisitorId);
+    if (
+      !visitorId ||
+      path !== TAG_HELPER_PATH ||
+      !isTagHelperAction(action) ||
+      !validSource(source) ||
+      (landingPath != null && !cleanLanding(landingPath))
+    )
+      throw new BadRequestException('Некорректное событие помощника тегов');
+    try {
+      const sticky = await this.prisma.productEvent.findFirst({
+        where: { visitorId, isInternal: true },
+        select: { id: true },
+      });
+      await this.prisma.productEvent.createMany({
+        data: [
+          {
+            name: TAG_HELPER_EVENTS[action],
+            visitorId,
+            entityId: TAG_HELPER_PATH,
+            source,
+            landingPath: cleanLanding(landingPath),
+            attributionKind: 'client-utility',
+            isInternal: internal === true || !!sticky,
+            dedupeKey: `tag-helper-v1:${visitorId}:${TAG_HELPER_PATH}:${action}`,
+          },
+        ],
+        skipDuplicates: true,
+      });
+      if (internal === true) {
+        const marked = await this.prisma.productEvent.updateMany({
+          where: { visitorId },
+          data: { isInternal: true },
+        });
+        if (!marked.count) throw new Error('Internal marker was not persisted');
+      }
+    } catch {
+      this.logger.error('Could not persist tag helper interaction');
+      if (internal === true)
+        throw new ServiceUnavailableException(
+          'Не удалось подтвердить исключение аналитики. Повторите позже.',
+        );
+    }
+    return { success: true };
+  }
+
   async funnel() {
     const now = new Date(),
       since = new Date(now.getTime() - 30 * 86400000);
@@ -400,6 +461,8 @@ export class EventsService {
                 { name: 'PAGE_VISIT' },
                 { name: 'REGISTERED' },
                 { name: 'CTA_CLICK' },
+                { name: TAG_HELPER_EVENTS.prepare },
+                { name: TAG_HELPER_EVENTS.copy },
                 { isInternal: true },
               ],
             },
@@ -482,6 +545,7 @@ export class EventsService {
           internalVisitors,
           since,
           now,
+          observations,
         );
         return {
           since,

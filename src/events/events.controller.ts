@@ -1,6 +1,11 @@
 import { Transform, type TransformFnParams } from 'class-transformer';
 import { CTA_IDS, type CtaId } from './interactions';
 import { ACQUISITION_SOURCES, PUBLIC_LANDING_PATTERN } from './acquisition';
+import {
+  TAG_HELPER_ACTIONS,
+  TAG_HELPER_PATH,
+  type TagHelperAction,
+} from './tag-helper';
 import { Body, Controller, Get, Post, UseGuards } from '@nestjs/common';
 import {
   IsUUID,
@@ -45,6 +50,19 @@ export class CtaDto extends VisitDto {
 
   @IsIn(CTA_IDS) cta!: CtaId;
 }
+export class TagHelperDto extends VisitDto {
+  @IsIn([TAG_HELPER_PATH]) declare path: string;
+  @IsIn(TAG_HELPER_ACTIONS) action!: TagHelperAction;
+  // Keep the submitted boolean type despite the global implicit conversion.
+  @Transform(
+    (params: TransformFnParams): unknown =>
+      (params.obj as { internal?: unknown }).internal,
+    { toClassOnly: true },
+  )
+  @IsOptional()
+  @IsBoolean()
+  declare internal?: boolean;
+}
 class ReportViewedDto {
   @IsUUID() projectId!: string;
 }
@@ -70,6 +88,18 @@ export class EventsController {
       dto.path,
       dto.source,
       dto.cta,
+      dto.landingPath,
+      dto.internal,
+    );
+  }
+  @Post('events/tag-helper')
+  @Throttle({ default: { limit: 20, ttl: 60000 } })
+  tagHelper(@Body() dto: TagHelperDto) {
+    return this.events.tagHelper(
+      dto.visitorId,
+      dto.path,
+      dto.source,
+      dto.action,
       dto.landingPath,
       dto.internal,
     );

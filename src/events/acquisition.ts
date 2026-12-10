@@ -1,3 +1,5 @@
+import { TAG_HELPER_PATH, tagHelperActionForEvent } from './tag-helper';
+
 export const ACQUISITION_SOURCES = [
   'direct',
   'google',
@@ -12,7 +14,8 @@ export type AttributionKind =
   | 'observed-visit'
   | 'client-declared'
   | 'unknown'
-  | 'client-click';
+  | 'client-click'
+  | 'client-utility';
 export const cleanLanding = (value: unknown): string | null =>
   typeof value === 'string' &&
   value.length <= 200 &&
@@ -48,6 +51,8 @@ export interface AcquisitionUser {
 }
 export interface AcquisitionMetrics {
   visitors: number;
+  tagHelperPrepared: number;
+  tagHelperCopied: number;
   registered: number;
   emailVerified: number;
   projectAdded: number;
@@ -60,6 +65,8 @@ export interface AcquisitionMetrics {
 }
 const emptyMetrics = (): AcquisitionMetrics => ({
   visitors: 0,
+  tagHelperPrepared: 0,
+  tagHelperCopied: 0,
   registered: 0,
   emailVerified: 0,
   projectAdded: 0,
@@ -83,7 +90,15 @@ export function summarizeAcquisition(
   internalVisitors: Set<string>,
   since: Date,
   now: Date,
+  utilityEvents: AcquisitionEvent[] = [],
 ) {
+  // A concurrent internal utility mark excludes the UUID, even if an earlier
+  // page observation itself was inserted before that flag became visible.
+  const excludedVisitors = new Set(internalVisitors);
+  for (const event of [...pages, ...utilityEvents]) {
+    const id = cleanVisitor(event.visitorId);
+    if (id && event.isInternal) excludedVisitors.add(id);
+  }
   // Find the actual first v2 observation before applying the reporting window.
   const first = new Map<string, AcquisitionEvent>();
   for (const page of [...pages].sort(
@@ -122,7 +137,41 @@ export function summarizeAcquisition(
     return group;
   };
   for (const [id, page] of cohort)
-    if (!internalVisitors.has(id)) groupFor(page).visitors++;
+    if (!excludedVisitors.has(id)) groupFor(page).visitors++;
+  const firstUtility = new Set<string>();
+  for (const event of [...utilityEvents].sort(
+    (a, b) =>
+      a.createdAt.getTime() - b.createdAt.getTime() ||
+      (a.id || '').localeCompare(b.id || ''),
+  )) {
+    const id = cleanVisitor(event.visitorId);
+    const action = tagHelperActionForEvent(event.name);
+    if (
+      !id ||
+      !action ||
+      event.attributionKind !== 'client-utility' ||
+      event.entityId !== TAG_HELPER_PATH ||
+      !validSource(event.source) ||
+      (event.landingPath != null && !cleanLanding(event.landingPath)) ||
+      event.createdAt > now
+    )
+      continue;
+    const key = `${id}:${action}`;
+    if (firstUtility.has(key)) continue;
+    firstUtility.add(key);
+    const page = first.get(id);
+    if (
+      !page ||
+      page.createdAt < since ||
+      event.createdAt < page.createdAt ||
+      excludedVisitors.has(id)
+    )
+      continue;
+    // The original PAGE_VISIT owns the source/landing group, not this request.
+    groupFor(page)[
+      action === 'prepare' ? 'tagHelperPrepared' : 'tagHelperCopied'
+    ]++;
+  }
   const claims = new Set<string>();
   let unattributedRegistrations = 0,
     attributedRegistrationsOutsideCohort = 0;
@@ -149,7 +198,7 @@ export function summarizeAcquisition(
       id &&
       page &&
       registration?.attributionKind === 'observed-visit' &&
-      !internalVisitors.has(id) &&
+      !excludedVisitors.has(id) &&
       !alreadyClaimed &&
       page.createdAt <= user.createdAt &&
       user.createdAt.getTime() - page.createdAt.getTime() <= 30 * 86400000 &&
@@ -212,6 +261,8 @@ export function summarizeAcquisition(
   const totals = emptyMetrics();
   const countKeys = [
     'visitors',
+    'tagHelperPrepared',
+    'tagHelperCopied',
     'registered',
     'emailVerified',
     'projectAdded',
@@ -240,7 +291,7 @@ export function summarizeAcquisition(
     totals,
     unattributedRegistrations,
     attributedRegistrationsOutsideCohort,
-    internalExcludedVisitors: cohort.filter(([id]) => internalVisitors.has(id))
+    internalExcludedVisitors: cohort.filter(([id]) => excludedVisitors.has(id))
       .length,
   };
 }

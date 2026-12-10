@@ -146,7 +146,8 @@ Robokassa возвращает `bad sign`; прочие ошибки прове�
 
 | Метод и путь | Доступ | Назначение |
 | --- | --- | --- |
-| POST `/events/visit` | Публичный, 20/мин | `{visitorId,path,source}`: UUID, разрешённый публичный путь, источник из четырёх значений |
+| POST `/events/visit` | Публичный, 20/мин | `{visitorId,path,source,landingPath?,internal?}`: UUID, разрешённые публичные пути и фиксированный источник |
+| POST `/events/tag-helper` | Публичный, 20/мин | Только `prepare`/`copy` на фиксированном пути гайда; без тегов/ввода/результата; [контракт](TAG_HELPER.md) |
 | POST `/events/report-viewed` | JWT | `{projectId}`: просмотр собственного успешно проверенного проекта |
 | GET `/admin/funnel` | JWT + admin | Воронка зарегистрированных когорт за 30 дней |
 
