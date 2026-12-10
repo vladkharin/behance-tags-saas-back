@@ -52,13 +52,14 @@ describe('Acquisition boundary DTOs', () => {
       'analyticsInternal',
     ]);
   });
-  it('accepts each fixed source, including dsgners, through the production pipe for visits, signup and CTA', async () => {
+  it('accepts each fixed source, including dsgners and behance, through the production pipe for visits, signup and CTA', async () => {
     const pipe = new ValidationPipe({
       whitelist: true,
       transform: true,
       forbidNonWhitelisted: false,
       transformOptions: { enableImplicitConversion: true },
     });
+    expect(ACQUISITION_SOURCES).toContain('behance');
     for (const source of ACQUISITION_SOURCES) {
       expect(validSource(source)).toBe(true);
       for (const metatype of [VisitDto, CtaDto, RegisterDto]) {
@@ -73,9 +74,12 @@ describe('Acquisition boundary DTOs', () => {
             password: 'password',
             acquisitionSource: source,
             acquisitionLandingPath: '/',
-            utm_source: 'dsgners',
-            utm_medium: 'article',
-            utm_campaign: 'behance-stats-20261210',
+            utm_source: source === 'behance' ? 'behance' : 'dsgners',
+            utm_medium: source === 'behance' ? 'portfolio' : 'article',
+            utm_campaign:
+              source === 'behance'
+                ? 'beranked-uiux-20261210'
+                : 'behance-stats-20261210',
           },
           { type: 'body', metatype },
         )) as VisitDto | RegisterDto;
@@ -107,6 +111,9 @@ describe('Acquisition boundary DTOs', () => {
       'DSGNERS',
       'dsgners ',
       'dsgners.ru',
+      'BEHANCE',
+      'behance ',
+      'behance.net',
       'newsletter',
       'https://dsgners.com/?email=private@example.test',
       'utm_source=dsgners&utm_medium=article',
