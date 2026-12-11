@@ -9,7 +9,7 @@ accounting revenue. Client-side source labels remain untrusted measurements.
 
 `POST /events/visit` accepts existing `visitorId` (UUID), `path`, and `source`, plus
 optional `landingPath` and boolean `internal`. Supported source labels are
-`direct`, `google`, `yandex`, `referral`, `campaign`, `dsgners`, `behance`. Paths are bounded to 200
+`direct`, `google`, `yandex`, `referral`, `campaign`, `dsgners`, `behance`, `dprofile`. Paths are bounded to 200
 characters and the public `/`, `/tags[/slug]`, `/guides[/slug]`, `/plans`, `/help`,
 `/demo`, `/auth` routes; full URLs, queries, fragments and email characters are
 rejected. No referrer URLs, UTM values, IPs, user agents, emails, passwords or OTPs
@@ -75,6 +75,23 @@ portfolio click does not overwrite an existing source/landing; no historical
 `referral`/`campaign` rows are reclassified. QA exclusions, client-declared fallback,
 utility/CTA separation and server milestone/payment rules stay unchanged. No
 migration or backfill is required; deploy backend support before the frontend.
+
+### Fixed portfolio source: dprofile
+
+The adapted BeRanked case on Dprofile uses only
+`utm_source=dprofile&utm_medium=portfolio&utm_campaign=beranked-uiux-20261211`,
+with each key occurring exactly once. The frontend emits the fixed `dprofile`
+category; partial, repeated or other markings stay `campaign`, and an unmarked
+Dprofile referrer remains `referral`. Extra query/referrer values are not stored.
+The marker can be copied elsewhere, so it is not proof of a Dprofile referral.
+
+The backend accepts `dprofile` through the same bounded visit, registration,
+CTA and tag-helper contracts. Existing first touch remains immutable for 30 days;
+no historical traffic is reclassified. QA/sticky internal exclusion, first-signup
+claims, utility/CTA separation and server-qualified scan/live-payment milestones
+remain unchanged. No migration or backfill is needed. Deploy backend support
+before frontend and placing the marked link; support alone does not establish
+that a case has been published, any visits occurred or any payment was made.
 
 ## Internal and QA exclusion
 

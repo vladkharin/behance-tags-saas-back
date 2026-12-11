@@ -35,6 +35,32 @@ const report = (
 ) => summarizeAcquisition(pages, [], internal, since, now, events);
 
 describe('Tag helper first-touch usage counts', () => {
+  it('keeps Dprofile utility use in its first-touch cohort without inventing acquisition or conversion stages', () => {
+    const pages = [
+      page({ source: 'dprofile', landingPath: '/demo' }),
+      page({ createdAt: at(-9), source: 'google' }),
+    ];
+    const events = [
+      use('prepare', { source: 'dprofile' }),
+      use('copy', { source: 'dprofile' }),
+      use('copy', { source: 'google', createdAt: at(-7) }),
+    ];
+    const result = report(pages, events);
+    expect(result.groups).toHaveLength(1);
+    expect(result.groups[0]).toMatchObject({
+      source: 'dprofile',
+      landingPath: '/demo',
+      visitors: 1,
+      tagHelperPrepared: 1,
+      tagHelperCopied: 1,
+      registered: 0,
+      firstScan: 0,
+      paidUsers: 0,
+    });
+    expect(report(pages, events, new Set([visitorId])).groups).toEqual([]);
+    expect(report([], events).totals.visitors).toBe(0);
+  });
+
   it('counts unique prepare/copy browsers without registration and uses the immutable first source/landing', () => {
     const result = report(
       [

@@ -26,7 +26,7 @@ const transform = async (value: Record<string, unknown>) =>
 describe('Tag helper public DTO boundary', () => {
   it('accepts only fixed utility actions on the single guide with actual boolean flags', async () => {
     for (const action of ['prepare', 'copy'])
-      for (const source of ['dsgners', 'behance'])
+      for (const source of ['dsgners', 'behance', 'dprofile'])
         for (const internal of [false, true]) {
           const dto = await transform({ ...payload, action, source, internal });
           expect(dto).toMatchObject({ ...payload, action, source, internal });

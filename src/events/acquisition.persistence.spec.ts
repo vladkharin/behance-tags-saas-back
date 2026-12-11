@@ -129,6 +129,9 @@ describe('Acquisition persistence boundaries', () => {
     ['google', 'dsgners'],
     ['behance', 'dsgners'],
     ['google', 'behance'],
+    ['dprofile', 'google'],
+    ['behance', 'dprofile'],
+    ['google', 'dprofile'],
   ])(
     'keeps the first observed %s source over a later %s declaration',
     async (firstSource, declaredSource) => {
@@ -172,29 +175,32 @@ describe('Acquisition persistence boundaries', () => {
       expect(pageQuery?.orderBy).toEqual([{ createdAt: 'asc' }, { id: 'asc' }]);
     },
   );
-  it('retains a dsgners declaration as fallback without inventing a visit or bypassing QA', async () => {
-    const { service, productEvent } = setup();
-    await service.registered(
-      { ...user, email: 'qa@example.test' },
-      {
-        visitorId,
-        acquisitionSource: 'dsgners',
-        acquisitionLandingPath: '/',
-      },
-    );
-    expect(productEvent.createMany).toHaveBeenCalledTimes(1);
-    expect(productEvent.createMany.mock.calls[0][0].data[0]).toMatchObject({
-      name: 'REGISTERED',
-      source: 'dsgners',
-      landingPath: '/',
-      attributionKind: 'client-declared',
-      isInternal: true,
-    });
-    expect(productEvent.updateMany).toHaveBeenCalledWith({
-      where: { visitorId },
-      data: { isInternal: true },
-    });
-  });
+  it.each(['dsgners', 'dprofile'])(
+    'retains a %s declaration as fallback without inventing a visit or bypassing QA',
+    async (source) => {
+      const { service, productEvent } = setup();
+      await service.registered(
+        { ...user, email: 'qa@example.test' },
+        {
+          visitorId,
+          acquisitionSource: source,
+          acquisitionLandingPath: '/',
+        },
+      );
+      expect(productEvent.createMany).toHaveBeenCalledTimes(1);
+      expect(productEvent.createMany.mock.calls[0][0].data[0]).toMatchObject({
+        name: 'REGISTERED',
+        source,
+        landingPath: '/',
+        attributionKind: 'client-declared',
+        isInternal: true,
+      });
+      expect(productEvent.updateMany).toHaveBeenCalledWith({
+        where: { visitorId },
+        data: { isInternal: true },
+      });
+    },
+  );
   it('never overwrites attribution on registration retries and absorbs DB errors', async () => {
     const { service, productEvent, transaction } = setup();
     productEvent.findFirst.mockResolvedValue({

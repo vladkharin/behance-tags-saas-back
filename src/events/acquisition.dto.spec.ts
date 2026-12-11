@@ -52,7 +52,7 @@ describe('Acquisition boundary DTOs', () => {
       'analyticsInternal',
     ]);
   });
-  it('accepts each fixed source, including dsgners and behance, through the production pipe for visits, signup and CTA', async () => {
+  it('accepts each fixed source, including dsgners, behance and dprofile, through the production pipe for visits, signup and CTA', async () => {
     const pipe = new ValidationPipe({
       whitelist: true,
       transform: true,
@@ -60,6 +60,7 @@ describe('Acquisition boundary DTOs', () => {
       transformOptions: { enableImplicitConversion: true },
     });
     expect(ACQUISITION_SOURCES).toContain('behance');
+    expect(ACQUISITION_SOURCES).toContain('dprofile');
     for (const source of ACQUISITION_SOURCES) {
       expect(validSource(source)).toBe(true);
       for (const metatype of [VisitDto, CtaDto, RegisterDto]) {
@@ -114,6 +115,9 @@ describe('Acquisition boundary DTOs', () => {
       'BEHANCE',
       'behance ',
       'behance.net',
+      'Dprofile',
+      'dprofile ',
+      'dprofile.ru',
       'newsletter',
       'https://dsgners.com/?email=private@example.test',
       'utm_source=dsgners&utm_medium=article',
