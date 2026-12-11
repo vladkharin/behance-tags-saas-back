@@ -57,7 +57,7 @@ describe('Analysis outcomes and recovery', () => {
       evaluate: jest.fn().mockImplementation(async (fn, ...args) => {
         // Execute the real browser callback against a malformed/valid GraphQL response.
         const previousFetch = global.fetch;
-        global.fetch = jest.fn().mockResolvedValue({ ok: !fails,
+        global.fetch = jest.fn().mockResolvedValue({ ok: !fails, status: fails ? 503 : 200,
           json: async () => fails ? { errors: [{ message: 'denied' }] } : { data: { search: { nodes: [{ id: '123' }] } } } });
         try { return await fn(...args); } finally { global.fetch = previousFetch; }
       }) };
@@ -104,7 +104,7 @@ describe('Analysis outcomes and recovery', () => {
     expect((service as any).fetchProjectStats).not.toHaveBeenCalled();
     expect(prisma.user.updateMany).not.toHaveBeenCalled();
     expect(prisma.tagPositionHistory.create).not.toHaveBeenCalled();
-    expect(browser.close).toHaveBeenCalledTimes(3);
+    expect(browser.close).toHaveBeenCalledTimes(1);
     expect(prisma.project.update).toHaveBeenLastCalledWith(expect.objectContaining({ data: expect.objectContaining({ analysisStatus: AnalysisStatus.FAILED }) }));
   });
 

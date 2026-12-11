@@ -20,6 +20,14 @@ import { AnalysisStatus, Plan, Prisma } from '@prisma/client';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { subHours } from 'date-fns';
 import { normalizeTags } from './tag-normalization';
+import {
+  BehanceProviderError,
+  httpFailure,
+  projectMetadata,
+  providerUserError,
+  requestBehanceGraphql,
+  searchProjectIds as parseSearchProjectIds,
+} from './behance-response';
 
 puppeteer.use(StealthPlugin());
 
@@ -248,12 +256,17 @@ export class ScraperService implements OnApplicationBootstrap {
   }
 
   private async openSearchPage(page: Page) {
-    const response = await page.goto('https://www.behance.net/search/projects', {
-      waitUntil: 'domcontentloaded',
-      timeout: 30000,
-    });
+    let response: Awaited<ReturnType<Page['goto']>>;
+    try {
+      response = await page.goto('https://www.behance.net/search/projects', {
+        waitUntil: 'domcontentloaded',
+        timeout: 30000,
+      });
+    } catch {
+      throw new BehanceProviderError('session', null, 'NETWORK_ERROR');
+    }
     if (!response?.ok()) {
-      throw new Error(`Behance временно недоступен: HTTP ${response?.status() ?? 'no response'}`);
+      throw httpFailure('session', response?.status() ?? null);
     }
   }
 
@@ -279,9 +292,7 @@ export class ScraperService implements OnApplicationBootstrap {
     behanceId: string,
     bcpToken: string,
   ) {
-    return await page.evaluate(
-      async (id: string, token: string) => {
-        const GQL = `query ProjectPage($projectId: ProjectId!) { 
+    const query = `query ProjectPage($projectId: ProjectId!) {
           project(id: $projectId) { 
             id name tags { title } 
             stats { 
@@ -291,52 +302,28 @@ export class ScraperService implements OnApplicationBootstrap {
             } 
           } 
         }`;
-        const r = await fetch('https://www.behance.net/v3/graphql', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'x-adobe-app': 'behance',
-            'x-bcp': token,
-            'x-requested-with': 'XMLHttpRequest',
-          },
-          body: JSON.stringify({ query: GQL, variables: { projectId: id } }),
-          signal: AbortSignal.timeout(20000),
-        });
-        const json = await r.json();
-        const project = json.data?.project;
-        if (!r.ok || json.errors?.length || !project || String(project.id) !== id || typeof project.name !== 'string') {
-          throw new Error('Behance не вернул корректные данные проекта');
-        }
-        return project;
-      },
-      behanceId,
-      bcpToken,
-    );
+    let response: Awaited<ReturnType<typeof requestBehanceGraphql>>;
+    try {
+      response = await page.evaluate(requestBehanceGraphql, {
+        query, variables: { projectId: behanceId }, token: bcpToken,
+      });
+    } catch {
+      throw new BehanceProviderError('metadata', null, 'NETWORK_ERROR');
+    }
+    return projectMetadata(response, behanceId);
   }
 
   private async searchProjectIds(page: Page, tagName: string, bcp: string): Promise<string[]> {
-    return page.evaluate(async (term: string, bcpToken: string) => {
-      const query = `query Search($query: query) { search(query: $query, type: PROJECT, first: 100) { nodes { ... on Project { id } } } }`;
-      const response = await fetch('https://www.behance.net/v3/graphql', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json', 'x-adobe-app': 'behance',
-          'x-bcp': bcpToken, 'x-requested-with': 'XMLHttpRequest',
-        },
-        body: JSON.stringify({ query, variables: { query: term } }),
-        signal: AbortSignal.timeout(20000),
+    const query = `query Search($query: query) { search(query: $query, type: PROJECT, first: 100) { nodes { ... on Project { id } } } }`;
+    let response: Awaited<ReturnType<typeof requestBehanceGraphql>>;
+    try {
+      response = await page.evaluate(requestBehanceGraphql, {
+        query, variables: { query: tagName }, token: bcp,
       });
-      const json = (await response.json()) as {
-        errors?: unknown[];
-        data?: { search?: { nodes?: unknown } };
-      };
-      const nodes = json.data?.search?.nodes;
-      if (!response.ok || json.errors?.length || !Array.isArray(nodes) ||
-          nodes.some((node: unknown) => !node || typeof node !== 'object' || !('id' in node) || !/^\d+$/.test(String(node.id)))) {
-        throw new Error('Behance не вернул корректные результаты поиска');
-      }
-      return (nodes as Array<{ id: string | number }>).slice(0, 100).map((node) => String(node.id));
-    }, tagName, bcp);
+    } catch {
+      throw new BehanceProviderError('search', null, 'NETWORK_ERROR');
+    }
+    return parseSearchProjectIds(response);
   }
 
   async importCaseLogic(projectId: string, url: string, userId: string, tags?: string[]) {
@@ -348,6 +335,7 @@ export class ScraperService implements OnApplicationBootstrap {
 
     let attempt = 0;
     let success = false;
+    let lastFailure: unknown;
 
     while (!success && attempt < this.MAX_RETRIES) {
       attempt++;
@@ -365,7 +353,7 @@ export class ScraperService implements OnApplicationBootstrap {
           });
         }
         if (!bcp) {
-          throw new Error('Не удалось извлечь bcp токен из сессии Behance');
+          throw new BehanceProviderError('session', null, 'MISSING_SESSION');
         }
         this.logger.log('[Import] Сессия Behance получена');
         const behanceIdFromUrl = url.match(/gallery\/([0-9]+)/)?.[1];
@@ -387,9 +375,9 @@ export class ScraperService implements OnApplicationBootstrap {
               title: data.name,
               analysisStatus: AnalysisStatus.IDLE,
               analysisError: null,
-              views: data.stats?.views?.all || 0,
-              appreciations: data.stats?.appreciations?.all || 0,
-              comments: data.stats?.comments?.all || 0,
+              ...(data.stats.views ? { views: data.stats.views.all } : {}),
+              ...(data.stats.appreciations ? { appreciations: data.stats.appreciations.all } : {}),
+              ...(data.stats.comments ? { comments: data.stats.comments.all } : {}),
             },
           });
           if (Array.isArray(data.tags)) {
@@ -419,9 +407,11 @@ export class ScraperService implements OnApplicationBootstrap {
           } });
         }
       } catch (e) {
+        lastFailure = e;
         this.logger.warn(
           `[Import Fail] Попытка ${attempt}/${this.MAX_RETRIES}: ${e.message}`,
         );
+        if (e instanceof BehanceProviderError && e.terminal) break;
         await new Promise((r) => setTimeout(r, 3000 * attempt));
       } finally {
         if (instance?.browser) {
@@ -433,11 +423,11 @@ export class ScraperService implements OnApplicationBootstrap {
     if (!success) {
       await this.prisma.project.update({
         where: { id: projectId },
-        data: { analysisStatus: AnalysisStatus.FAILED, analysisError: 'Не удалось импортировать проект. Повторите импорт.' },
+        data: { analysisStatus: AnalysisStatus.FAILED, analysisError: providerUserError(lastFailure, 'Не удалось импортировать проект. Повторите импорт.') },
       });
       await this.events?.record('SCAN_FAILED', userId, projectId, 'import', `import-failed:${projectId}:${Date.now()}`);
       this.logger.error(
-        `[Import Fatal] Не удалось импортировать проект ${projectId} после ${this.MAX_RETRIES} попыток`,
+        `[Import Fatal] Не удалось импортировать проект ${projectId} после ${attempt} попыток`,
       );
     }
   }
@@ -466,6 +456,7 @@ export class ScraperService implements OnApplicationBootstrap {
 
     let attempt = 0;
     let success = false;
+    let lastFailure: unknown;
 
     try {
       while (!success && attempt < this.MAX_RETRIES) {
@@ -487,7 +478,7 @@ export class ScraperService implements OnApplicationBootstrap {
             });
           }
           if (!bcp) {
-            throw new Error('Не удалось извлечь bcp токен из сессии Behance');
+            throw new BehanceProviderError('session', null, 'MISSING_SESSION');
           }
           this.logger.log('[Analyze] Сессия Behance получена');
 
@@ -540,9 +531,11 @@ export class ScraperService implements OnApplicationBootstrap {
           });
           success = true;
         } catch (e) {
+          lastFailure = e;
           this.logger.error(
             `[Analyze Fail] Попытка ${attempt}/${this.MAX_RETRIES}: ${e.message}`,
           );
+          if (e instanceof BehanceProviderError && e.terminal) break;
           await new Promise((r) => setTimeout(r, 4000 * attempt));
         } finally {
           if (instance?.browser) {
@@ -553,7 +546,7 @@ export class ScraperService implements OnApplicationBootstrap {
     } finally {
       await this.prisma.project.update({ where: { id: projectId }, data: {
         analysisStatus: success ? AnalysisStatus.IDLE : AnalysisStatus.FAILED,
-        analysisError: success ? null : 'Не удалось получить данные Behance. Проверки не списаны. Повторите позже.',
+        analysisError: success ? null : providerUserError(lastFailure, 'Не удалось получить данные Behance. Проверки не списаны. Повторите позже.'),
       } });
       if (!success) await this.events?.record('SCAN_FAILED', project.userId, projectId, 'analysis', `scan-failed:${projectId}:${queuedAt}`);
     }

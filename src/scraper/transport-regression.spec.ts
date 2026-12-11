@@ -95,7 +95,7 @@ describe('Scanner transport boundaries', () => {
         .mockResolvedValue(jsonResponse({ data: { search } }));
       await expect(
         service().searchProjectIds(page(), 'branding', 'test'),
-      ).rejects.toThrow('корректные результаты');
+      ).rejects.toThrow('reason=INVALID_SEARCH_RESULTS');
     },
   );
 
@@ -138,7 +138,9 @@ describe('Scanner transport boundaries', () => {
         );
       await expect(
         service().fetchProjectStats(page(), '123', 'test'),
-      ).rejects.toThrow('корректные данные');
+      ).rejects.toThrow(
+        result.ok ? 'reason=INVALID_PROJECT_METADATA' : 'HTTP 503',
+      );
     },
   );
 });
