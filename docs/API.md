@@ -25,8 +25,8 @@
 Пароль при регистрации содержит минимум шесть символов. Email нормализуется
 сервером. Код подтверждения действителен 15 минут; JWT — семь дней.
 `visitorId` — необязательный UUID, `acquisitionSource` — `direct`, `google`,
-`yandex`, `referral`, `campaign`, `dsgners` или `behance`. Эти поля нужны для воронки,
-не дают доступа к аккаунту. `dsgners` и `behance` — фиксированные клиентские категории;
+`yandex`, `referral`, `campaign`, `dsgners`, `behance` или `dprofile`. Эти поля нужны для воронки,
+не дают доступа к аккаунту. `dsgners`, `behance` и `dprofile` — фиксированные клиентские категории;
 клиент передаёт только метку, неизвестные поля UTM удаляются validation whitelist
 и не сохраняются. Правила первого источника описаны
 в [ACQUISITION.md](ACQUISITION.md).

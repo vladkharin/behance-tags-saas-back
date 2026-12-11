@@ -21,7 +21,7 @@ The accepted body is:
 ```
 
 `visitorId` is a client UUID; `source` uses the existing fixed allowlist, including
-`dsgners` and `behance`. `action` is exactly `prepare` or `copy`. `path` is exactly the single
+`dsgners`, `behance` and `dprofile`. `action` is exactly `prepare` or `copy`. `path` is exactly the single
 guide above, without a trailing slash, query or fragment. `landingPath` is optional
 and uses the existing public-path bounds; optional `internal` accepts actual JSON
 booleans, not strings/numbers coerced by implicit conversion. Invalid defined

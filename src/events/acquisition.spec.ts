@@ -51,6 +51,8 @@ describe('First-touch acquisition cohorts', () => {
     ['dsgners', 'robokassa-live'],
     ['dsgners', 'lava'],
     ['behance', 'robokassa-live'],
+    ['dprofile', 'robokassa-live'],
+    ['dprofile', 'lava'],
   ])(
     'retains a %s first touch through ordered server milestones and a %s confirmation',
     (source, paymentSource) => {
@@ -114,18 +116,21 @@ describe('First-touch acquisition cohorts', () => {
       });
     },
   );
-  it('does not reattribute an existing google first touch to a later dsgners visit', () => {
-    const result = summary(
-      [page(), page({ createdAt: at(-8), source: 'dsgners' })],
-      [user([registration()])],
-    );
-    expect(result.groups).toHaveLength(1);
-    expect(result.groups[0]).toMatchObject({
-      source: 'google',
-      visitors: 1,
-      registered: 1,
-    });
-  });
+  it.each(['dsgners', 'behance', 'dprofile'])(
+    'does not reattribute an existing google first touch to a later %s visit',
+    (source) => {
+      const result = summary(
+        [page(), page({ createdAt: at(-8), source })],
+        [user([registration()])],
+      );
+      expect(result.groups).toHaveLength(1);
+      expect(result.groups[0]).toMatchObject({
+        source: 'google',
+        visitors: 1,
+        registered: 1,
+      });
+    },
+  );
   it('deduplicates pageviews and milestones; counts paid-before-scan independently', () => {
     const result = summary(
       [
