@@ -23,11 +23,19 @@ import { normalizeTags } from './tag-normalization';
 import {
   BehanceProviderError,
   httpFailure,
-  projectMetadata,
   providerUserError,
   requestBehanceGraphql,
   searchProjectIds as parseSearchProjectIds,
 } from './behance-response';
+import { extractPublicGalleryDom, publicGalleryMetadata } from './public-gallery';
+import {
+  normalizeImportOptions,
+  normalizeNativeSelection,
+  normalizeNativeSelectionTags,
+  replaceNativeSelection,
+  type ImportOptions,
+  type NativeSelection,
+} from './native-selection';
 
 puppeteer.use(StealthPlugin());
 
@@ -290,27 +298,33 @@ export class ScraperService implements OnApplicationBootstrap {
   private async fetchProjectStats(
     page: Page,
     behanceId: string,
-    bcpToken: string,
+    _bcpToken?: string,
+    url = `https://www.behance.net/gallery/${behanceId}`,
   ) {
-    const query = `query ProjectPage($projectId: ProjectId!) {
-          project(id: $projectId) { 
-            id name tags { title } 
-            stats { 
-              appreciations { all } 
-              views { all } 
-              comments { all } 
-            } 
-          } 
-        }`;
-    let response: Awaited<ReturnType<typeof requestBehanceGraphql>>;
+    // Compatibility for the read-only scanner smoke helper. Metadata now comes
+    // from the ordinary public gallery; the old GraphQL token is not used.
+    return this.fetchPublicProjectMetadata(page, url, behanceId);
+  }
+
+  private async fetchPublicProjectMetadata(page: Page, url: string, behanceId: string) {
+    let response: Awaited<ReturnType<Page['goto']>>;
     try {
-      response = await page.evaluate(requestBehanceGraphql, {
-        query, variables: { projectId: behanceId }, token: bcpToken,
+      response = await page.goto(url, {
+        waitUntil: 'domcontentloaded', timeout: 30000,
       });
     } catch {
       throw new BehanceProviderError('metadata', null, 'NETWORK_ERROR');
     }
-    return projectMetadata(response, behanceId);
+    const status = response?.status() ?? null;
+    if (!response?.ok()) throw httpFailure('metadata', status);
+    try {
+      await page.waitForSelector('[class*="ProjectInfo-sideBar-"] ul.js-project-tags[class*="ProjectInfo-projectTags-"]', { timeout: 10000 });
+      const snapshot = await page.evaluate(extractPublicGalleryDom);
+      return publicGalleryMetadata(status, snapshot, behanceId);
+    } catch (error) {
+      if (error instanceof BehanceProviderError) throw error;
+      throw new BehanceProviderError('metadata', status, 'INVALID_PROJECT_METADATA');
+    }
   }
 
   private async searchProjectIds(page: Page, tagName: string, bcp: string): Promise<string[]> {
@@ -326,12 +340,20 @@ export class ScraperService implements OnApplicationBootstrap {
     return parseSearchProjectIds(response);
   }
 
-  async importCaseLogic(projectId: string, url: string, userId: string, tags?: string[]) {
+  async importCaseLogic(projectId: string, url: string, userId: string, tags?: string[], options?: ImportOptions, importQueuedAt?: number) {
+    let importOptions: ImportOptions | undefined;
+    try { importOptions = normalizeImportOptions(options); }
+    catch { throw new BadRequestException('Некорректные параметры обновления тегов'); }
+    if (importOptions && normalizeTags(tags || []).length) throw new BadRequestException('Нельзя совмещать обновление тегов проекта и кастомные теги');
+    if (importOptions && (!Number.isSafeInteger(importQueuedAt) || !importQueuedAt || importQueuedAt <= 0)) throw new BadRequestException('Не удалось подтвердить время задачи обновления');
+    const completionGuard = importOptions ? { OR: [{ lastAnalyzedAt: null }, { lastAnalyzedAt: { lt: new Date(importQueuedAt!) } }] } : {};
     this.logger.log(`[Import] Начало импорта: ${url}`);
-    await this.prisma.project.update({
-      where: { id: projectId },
-      data: { analysisStatus: AnalysisStatus.PROCESSING },
-    });
+    if (importOptions) {
+      const claimed = await this.prisma.project.updateMany({ where: { id: projectId, userId, ...completionGuard }, data: { analysisStatus: AnalysisStatus.PROCESSING } });
+      if (!claimed.count) return;
+    } else {
+      await this.prisma.project.update({ where: { id: projectId }, data: { analysisStatus: AnalysisStatus.PROCESSING } });
+    }
 
     let attempt = 0;
     let success = false;
@@ -342,35 +364,26 @@ export class ScraperService implements OnApplicationBootstrap {
       let instance: any = null;
       try {
         instance = await this.initBrowser();
-        await this.openSearchPage(instance.page);
-        await new Promise((r) => setTimeout(r, 2500));
-        const cookies = await instance.page.cookies();
-        let bcp = cookies.find((c: any) => c.name === 'bcp')?.value || '';
-        if (!bcp) {
-          bcp = await instance.page.evaluate(() => {
-            const match = document.cookie.match(/bcp=([^;]+)/);
-            return match ? match[1] : '';
-          });
-        }
-        if (!bcp) {
-          throw new BehanceProviderError('session', null, 'MISSING_SESSION');
-        }
-        this.logger.log('[Import] Сессия Behance получена');
         const behanceIdFromUrl = url.match(/gallery\/([0-9]+)/)?.[1];
         if (!behanceIdFromUrl) throw new Error('ID кейса не найден в URL');
 
-        const data = await this.fetchProjectStats(
-          instance.page,
-          behanceIdFromUrl,
-          bcp,
-        );
+        const data = await this.fetchProjectStats(instance.page, behanceIdFromUrl, undefined, url);
 
         if (!data) throw new Error('Пустой ответ от Behance API');
+        let nativeSelection: NativeSelection | undefined;
+        if (importOptions) {
+          let nativeTags: string[];
+          try { nativeTags = normalizeNativeSelectionTags(data.tags.map(tag => tag.title)); }
+          catch { throw new BadRequestException('Не удалось подтвердить теги проекта'); }
+          const expected = importOptions.expectedNativeTags;
+          if (expected && JSON.stringify([...expected].sort()) !== JSON.stringify([...nativeTags].sort())) {
+            throw new BadRequestException('Теги проекта изменились. Обновление остановлено; прежний набор сохранён. Проверки не списаны.');
+          }
+          nativeSelection = { replaceNativeSelectionOnSuccess: true, nativeTags: expected ? [...expected] : nativeTags };
+        }
 
-        await this.prisma.$transaction(async (tx) => {
-          await tx.project.update({
-            where: { id: projectId },
-            data: {
+        const imported = await this.prisma.$transaction(async (tx) => {
+          const projectData = {
               behanceId: String(data.id),
               title: data.name,
               analysisStatus: AnalysisStatus.IDLE,
@@ -378,9 +391,14 @@ export class ScraperService implements OnApplicationBootstrap {
               ...(data.stats.views ? { views: data.stats.views.all } : {}),
               ...(data.stats.appreciations ? { appreciations: data.stats.appreciations.all } : {}),
               ...(data.stats.comments ? { comments: data.stats.comments.all } : {}),
-            },
-          });
-          if (Array.isArray(data.tags)) {
+          };
+          if (nativeSelection) {
+            const updated = await tx.project.updateMany({ where: { id: projectId, userId, ...completionGuard }, data: projectData });
+            if (!updated.count) return false;
+          } else {
+            await tx.project.update({ where: { id: projectId, userId }, data: projectData });
+          }
+          if (!nativeSelection && Array.isArray(data.tags)) {
             for (const t of data.tags) {
               const name = normalizeTags([t.title])[0];
               if (!name) continue;
@@ -395,23 +413,27 @@ export class ScraperService implements OnApplicationBootstrap {
               });
             }
           }
+          return true;
         });
 
         success = true;
+        if (imported === false) continue;
         this.logger.log(`[Import] ✅ Успешно импортирован кейс: ${data.name}`);
-        try { await this.queueProjectAnalysis(projectId, userId, tags); }
+        try { await this.queueProjectAnalysis(projectId, userId, tags, nativeSelection, importOptions ? importQueuedAt : undefined); }
         catch (error) {
-          await this.prisma.project.update({ where: { id: projectId }, data: {
+          const failureData = {
             analysisStatus: AnalysisStatus.FAILED,
             analysisError: error instanceof BadRequestException ? error.message : 'Проект импортирован, но анализ не запущен. Повторите позже.',
-          } });
+          };
+          if (importOptions) await this.prisma.project.updateMany({ where: { id: projectId, userId, ...completionGuard }, data: failureData });
+          else await this.prisma.project.update({ where: { id: projectId }, data: failureData });
         }
       } catch (e) {
         lastFailure = e;
         this.logger.warn(
           `[Import Fail] Попытка ${attempt}/${this.MAX_RETRIES}: ${e.message}`,
         );
-        if (e instanceof BehanceProviderError && e.terminal) break;
+        if ((e instanceof BehanceProviderError && e.terminal) || e instanceof BadRequestException) break;
         await new Promise((r) => setTimeout(r, 3000 * attempt));
       } finally {
         if (instance?.browser) {
@@ -421,10 +443,13 @@ export class ScraperService implements OnApplicationBootstrap {
     }
 
     if (!success) {
-      await this.prisma.project.update({
-        where: { id: projectId },
-        data: { analysisStatus: AnalysisStatus.FAILED, analysisError: providerUserError(lastFailure, 'Не удалось импортировать проект. Повторите импорт.') },
-      });
+      const failureData = { analysisStatus: AnalysisStatus.FAILED, analysisError: lastFailure instanceof BadRequestException ? lastFailure.message : providerUserError(lastFailure, 'Не удалось импортировать проект. Повторите импорт.') };
+      if (importOptions) {
+        const failed = await this.prisma.project.updateMany({ where: { id: projectId, userId, ...completionGuard }, data: failureData });
+        if (!failed.count) return;
+      } else {
+        await this.prisma.project.update({ where: { id: projectId }, data: failureData });
+      }
       await this.events?.record('SCAN_FAILED', userId, projectId, 'import', `import-failed:${projectId}:${Date.now()}`);
       this.logger.error(
         `[Import Fatal] Не удалось импортировать проект ${projectId} после ${attempt} попыток`,
@@ -432,7 +457,11 @@ export class ScraperService implements OnApplicationBootstrap {
     }
   }
 
-  async analyzeProjectPositions(projectId: string, customTags?: string[], queuedAt = Date.now(), initiatedByUser = false) {
+  async analyzeProjectPositions(projectId: string, customTags?: string[], queuedAt = Date.now(), initiatedByUser = false, selection?: NativeSelection) {
+    let nativeSelection: NativeSelection | undefined;
+    try { nativeSelection = selection === undefined ? undefined : normalizeNativeSelection(selection); }
+    catch { throw new BadRequestException('Некорректные параметры обновления тегов'); }
+    if (nativeSelection && normalizeTags(customTags || []).length) throw new BadRequestException('Нельзя совмещать обновление тегов проекта и кастомные теги');
     this.logger.log(`[Analyze] >>> СТАРТ: ${projectId}`);
     const project = await this.prisma.project.findUnique({
       where: { id: projectId },
@@ -443,7 +472,7 @@ export class ScraperService implements OnApplicationBootstrap {
     if (project.lastAnalyzedAt && project.lastAnalyzedAt.getTime() >= queuedAt) return;
 
     const dbTags = project.tags.map((pt) => pt.tag.name) || [];
-    const combinedTags = normalizeTags(dbTags, customTags || []);
+    const combinedTags = nativeSelection ? nativeSelection.nativeTags : normalizeTags(dbTags, customTags || []);
     const cost = combinedTags.length;
     if (cost === 0 || project.user.tagBalance < cost) {
       await this.prisma.project.update({ where: { id: projectId }, data: {
@@ -465,7 +494,12 @@ export class ScraperService implements OnApplicationBootstrap {
         try {
           instance = await this.initBrowser();
 
-          // 1. Инициализируем легкую сессию и забираем свежую статистику через GraphQL
+          const latestData = await this.fetchProjectStats(instance.page, project.behanceId, undefined, project.url || undefined);
+          if (nativeSelection && (!latestData || JSON.stringify(normalizeNativeSelectionTags(latestData.tags.map(tag => tag.title)).sort()) !== JSON.stringify([...nativeSelection.nativeTags].sort()))) {
+            throw new BadRequestException('Теги проекта изменились. Обновление остановлено; прежний набор сохранён. Проверки не списаны.');
+          }
+          // Metadata navigation may refresh public cookies. Open the normal
+          // search page afterwards and use only its fresh same-session token.
           await this.openSearchPage(instance.page);
           await new Promise((r) => setTimeout(r, 3000));
 
@@ -481,14 +515,6 @@ export class ScraperService implements OnApplicationBootstrap {
             throw new BehanceProviderError('session', null, 'MISSING_SESSION');
           }
           this.logger.log('[Analyze] Сессия Behance получена');
-
-          const latestData = await this.fetchProjectStats(
-            instance.page,
-            project.behanceId,
-            bcp,
-          );
-          // Keep the owner's tracked selection stable. New native tags are
-          // added by an explicit re-import, never as unmeasured active rows.
 
           const results: Array<{ name: string; rank: number }> = [];
           // 2. Проверяем позиции по каждому тегу
@@ -519,12 +545,13 @@ export class ScraperService implements OnApplicationBootstrap {
               data: { tagBalance: { decrement: cost } },
             });
             if (charged.count !== 1) throw new BadRequestException('Недостаточно проверок');
+            if (nativeSelection) await replaceNativeSelection(tx, projectId, combinedTags);
             await tx.productEvent.createMany({ data: [{ name: 'SCAN_COMPLETED', userId: project.userId, entityId: projectId, source: initiatedByUser ? 'user' : 'scheduled', dedupeKey: `scan:${projectId}:${queuedAt}` }], skipDuplicates: true });
             for (const result of results) {
               const tagRec = await tx.tag.upsert({ where: { name: result.name }, update: {}, create: { name: result.name } });
               await tx.projectTag.upsert({
                 where: { projectId_tagId: { projectId, tagId: tagRec.id } },
-                update: { currentRank: result.rank, isActive: true }, create: { projectId, tagId: tagRec.id, currentRank: result.rank },
+                update: { currentRank: result.rank, isActive: true, ...(nativeSelection ? { onChart: true } : {}) }, create: { projectId, tagId: tagRec.id, currentRank: result.rank, ...(nativeSelection ? { onChart: true } : {}) },
               });
               await tx.tagPositionHistory.create({ data: { projectId, tagId: tagRec.id, rank: result.rank } });
             }
@@ -535,7 +562,7 @@ export class ScraperService implements OnApplicationBootstrap {
           this.logger.error(
             `[Analyze Fail] Попытка ${attempt}/${this.MAX_RETRIES}: ${e.message}`,
           );
-          if (e instanceof BehanceProviderError && e.terminal) break;
+          if ((e instanceof BehanceProviderError && e.terminal) || (nativeSelection && e instanceof BadRequestException)) break;
           await new Promise((r) => setTimeout(r, 4000 * attempt));
         } finally {
           if (instance?.browser) {
@@ -544,11 +571,16 @@ export class ScraperService implements OnApplicationBootstrap {
         }
       }
     } finally {
-      await this.prisma.project.update({ where: { id: projectId }, data: {
+      const outcomeData = {
         analysisStatus: success ? AnalysisStatus.IDLE : AnalysisStatus.FAILED,
-        analysisError: success ? null : providerUserError(lastFailure, 'Не удалось получить данные Behance. Проверки не списаны. Повторите позже.'),
-      } });
-      if (!success) await this.events?.record('SCAN_FAILED', project.userId, projectId, 'analysis', `scan-failed:${projectId}:${queuedAt}`);
+        analysisError: success ? null : nativeSelection && lastFailure instanceof BadRequestException ? lastFailure.message : providerUserError(lastFailure, 'Не удалось получить данные Behance. Проверки не списаны. Повторите позже.'),
+      };
+      let failed = !success;
+      if (nativeSelection && !success) {
+        const updated = await this.prisma.project.updateMany({ where: { id: projectId, OR: [{ lastAnalyzedAt: null }, { lastAnalyzedAt: { lt: new Date(queuedAt) } }] }, data: outcomeData });
+        failed = updated.count === 1;
+      } else await this.prisma.project.update({ where: { id: projectId }, data: outcomeData });
+      if (failed) await this.events?.record('SCAN_FAILED', project.userId, projectId, 'analysis', `scan-failed:${projectId}:${queuedAt}`);
     }
   }
 
@@ -557,7 +589,14 @@ export class ScraperService implements OnApplicationBootstrap {
     projectId: string,
     userId?: string,
     tags?: string[],
+    selection?: NativeSelection,
+    measurementRequestedAt?: number,
   ) {
+    let nativeSelection: NativeSelection | undefined;
+    try { nativeSelection = selection === undefined ? undefined : normalizeNativeSelection(selection); }
+    catch { throw new BadRequestException('Некорректные параметры обновления тегов'); }
+    if (nativeSelection && !userId) throw new BadRequestException('Для обновления тегов нужен владелец проекта');
+    if (nativeSelection && (!Number.isSafeInteger(measurementRequestedAt) || !measurementRequestedAt || measurementRequestedAt <= 0)) throw new BadRequestException('Не удалось подтвердить время задачи обновления');
     const whereClause: any = { id: projectId };
     if (userId) {
       whereClause.userId = userId;
@@ -565,31 +604,39 @@ export class ScraperService implements OnApplicationBootstrap {
 
     const project = await this.prisma.project.findFirst({ where: whereClause, include: { user: true, tags: { where: { isActive: true }, include: { tag: true } } } });
     if (!project) throw new NotFoundException('Проект не найден');
+    if (nativeSelection && project.lastAnalyzedAt && project.lastAnalyzedAt.getTime() >= measurementRequestedAt!) return { success: true, message: 'Результат этой задачи уже сохранён' };
     const customTags = normalizeTags(tags || []);
-    const cost = normalizeTags(project.tags.map(pt => pt.tag.name), customTags).length;
+    if (nativeSelection && customTags.length) throw new BadRequestException('Нельзя совмещать обновление тегов проекта и кастомные теги');
+    const cost = nativeSelection ? nativeSelection.nativeTags.length : normalizeTags(project.tags.map(pt => pt.tag.name), customTags).length;
     if (customTags.length && project.user.plan === Plan.FREE) throw new BadRequestException('Кастомные теги доступны на платных тарифах');
     if (!cost) throw new BadRequestException('У проекта нет тегов. Повторите импорт.');
     if (project.user.tagBalance < cost) throw new BadRequestException(`Недостаточно проверок: нужно ${cost}, доступно ${project.user.tagBalance}`);
     const claimed = await this.prisma.project.updateMany({
-      where: { id: projectId, analysisStatus: { in: [AnalysisStatus.IDLE, AnalysisStatus.FAILED] } },
+      where: { id: projectId, analysisStatus: { in: [AnalysisStatus.IDLE, AnalysisStatus.FAILED] }, ...(nativeSelection ? { OR: [{ lastAnalyzedAt: null }, { lastAnalyzedAt: { lt: new Date(measurementRequestedAt!) } }] } : {}) },
       data: { analysisStatus: AnalysisStatus.PENDING, analysisError: null, lastAnalysisAttemptAt: new Date() },
     });
     if (!claimed.count) return { success: true, message: 'Проект уже в очереди' };
     try {
-      await this.scraperQueue.add('analyze-project', { projectId, tags: customTags.length ? customTags : undefined, initiatedByUser: !!userId },
-        { jobId: `analyze-${projectId}-${Date.now()}`, removeOnComplete: true, removeOnFail: 50 });
+      await this.scraperQueue.add('analyze-project', { projectId, tags: customTags.length ? customTags : undefined, initiatedByUser: !!userId, ...(nativeSelection ? { nativeSelection } : {}) },
+        { jobId: nativeSelection ? `analyze-native-${projectId}-${measurementRequestedAt}` : `analyze-${projectId}-${Date.now()}`, ...(nativeSelection ? { timestamp: measurementRequestedAt } : {}), removeOnComplete: true, removeOnFail: 50 });
     } catch (error) {
-      await this.prisma.project.update({ where: { id: projectId }, data: {
+      const failureData = {
         analysisStatus: AnalysisStatus.FAILED, analysisError: 'Очередь временно недоступна. Повторите позже.',
-      } });
+      };
+      if (nativeSelection) await this.prisma.project.updateMany({ where: { id: projectId, OR: [{ lastAnalyzedAt: null }, { lastAnalyzedAt: { lt: new Date(measurementRequestedAt!) } }] }, data: failureData });
+      else await this.prisma.project.update({ where: { id: projectId }, data: failureData });
       throw new BadRequestException('Очередь временно недоступна. Повторите позже.');
     }
 
     return { success: true, message: 'Задача на анализ добавлена в очередь' };
   }
 
-  async queueImportCase(url: string, userId: string, tags?: string[]) {
+  async queueImportCase(url: string, userId: string, tags?: string[], options?: ImportOptions) {
+    let importOptions: ImportOptions | undefined;
+    try { importOptions = normalizeImportOptions(options); }
+    catch { throw new BadRequestException('Некорректные параметры обновления тегов'); }
     const customTags = normalizeTags(tags || []);
+    if (importOptions && customTags.length) throw new BadRequestException('Нельзя совмещать обновление тегов проекта и кастомные теги');
     let parsed: URL;
     try { parsed = new URL(url); } catch { throw new BadRequestException('Укажите ссылку на проект Behance'); }
     const behanceId = parsed.pathname.match(/^\/gallery\/(\d+)(?:\/|$)/)?.[1];
@@ -627,7 +674,7 @@ export class ScraperService implements OnApplicationBootstrap {
     });
     if (result.enqueue) {
       try {
-        await this.scraperQueue.add('import-project', { projectId: result.project.id, url: canonicalUrl, userId, tags: customTags.length ? customTags : undefined },
+        await this.scraperQueue.add('import-project', { projectId: result.project.id, url: canonicalUrl, userId, tags: customTags.length ? customTags : undefined, ...(importOptions || {}) },
           { jobId: `import-${result.project.id}-${Date.now()}`, removeOnComplete: true, removeOnFail: 50 });
       } catch {
         await this.prisma.project.update({ where: { id: result.project.id }, data: {

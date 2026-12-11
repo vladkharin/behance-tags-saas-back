@@ -123,24 +123,4 @@ describe('Scanner transport boundaries', () => {
       await service().searchProjectIds(page(), 'branding', 'test'),
     ).toHaveLength(100);
   });
-
-  it.each([
-    { ok: false, data: { id: '123', name: 'Public case' } },
-    { ok: true, data: { id: '456', name: 'Different project' } },
-    { ok: true, data: null },
-  ])(
-    'does not accept failed or mismatched project metadata: %j',
-    async (result) => {
-      jest
-        .spyOn(global, 'fetch')
-        .mockResolvedValue(
-          jsonResponse({ data: { project: result.data } }, result.ok),
-        );
-      await expect(
-        service().fetchProjectStats(page(), '123', 'test'),
-      ).rejects.toThrow(
-        result.ok ? 'reason=INVALID_PROJECT_METADATA' : 'HTTP 503',
-      );
-    },
-  );
 });
