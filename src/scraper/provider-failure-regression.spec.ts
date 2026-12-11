@@ -4,6 +4,11 @@ import type { Queue } from 'bullmq';
 import type { PrismaService } from '../prisma/prisma.service';
 import type { EventsService } from '../events/events.service';
 import { ScraperService } from './scraper.service';
+import {
+  BehanceProviderError,
+  httpFailure,
+  projectMetadata,
+} from './behance-response';
 
 type Workflow = 'import' | 'analysis';
 type Stage = 'session' | 'metadata' | 'search';
@@ -99,6 +104,40 @@ function setup(scenario: Scenario) {
     .spyOn(service, 'queueProjectAnalysis')
     .mockRejectedValue(new Error('Failure must not queue analysis'));
   const graphqlStages: Stage[] = [];
+  jest
+    .spyOn(
+      service as unknown as { fetchProjectStats(): Promise<unknown> },
+      'fetchProjectStats',
+    )
+    .mockImplementation(() => {
+      graphqlStages.push('metadata');
+      try {
+        if (scenario.stage === 'metadata') {
+          if (scenario.network)
+            throw new BehanceProviderError('metadata', null, 'NETWORK_ERROR');
+          if (scenario.status && scenario.status !== 200)
+            throw httpFailure('metadata', scenario.status);
+          return Promise.resolve(
+            projectMetadata(
+              { status: 200, payload: scenario.payload },
+              BEHANCE_ID,
+            ),
+          );
+        }
+        return Promise.resolve(
+          projectMetadata(
+            { status: 200, payload: happyMetadata() },
+            BEHANCE_ID,
+          ),
+        );
+      } catch (error) {
+        return Promise.reject(
+          error instanceof Error
+            ? error
+            : new Error('Invalid public metadata fixture'),
+        );
+      }
+    });
   const fetch = jest
     .spyOn(global, 'fetch')
     .mockImplementation((input, init) => {
@@ -109,7 +148,9 @@ function setup(scenario: Scenario) {
         throw new Error('Unexpected mocked provider request');
       }
       const body = JSON.parse(init.body) as { query: string };
-      const stage = body.query.includes('ProjectPage') ? 'metadata' : 'search';
+      if (body.query.includes('ProjectPage'))
+        throw new Error('Metadata GraphQL is forbidden');
+      const stage = 'search';
       graphqlStages.push(stage);
       if (scenario.stage === stage) {
         if (scenario.network)
@@ -125,11 +166,7 @@ function setup(scenario: Scenario) {
         return Promise.resolve(response(scenario.payload));
       }
       return Promise.resolve(
-        response(
-          stage === 'metadata'
-            ? happyMetadata()
-            : { data: { search: { nodes: [{ id: BEHANCE_ID }] } } },
-        ),
+        response({ data: { search: { nodes: [{ id: BEHANCE_ID }] } } }),
       );
     });
   const instances: Array<{
@@ -340,6 +377,8 @@ describe('Provider failures through real scanner workflows without live IO', () 
         PROJECT_ID,
         OWNER_ID,
         undefined,
+        undefined,
+        undefined,
       );
       expect(harness.queue.add).not.toHaveBeenCalled();
     },
@@ -380,11 +419,7 @@ describe('Provider failures through real scanner workflows without live IO', () 
     expect(message).toContain('HTTP 403');
   });
 
-  it.each(
-    workflows.flatMap((workflow) =>
-      denied.map((status) => ({ workflow, status })),
-    ),
-  )(
+  it.each(denied.map((status) => ({ workflow: 'analysis' as const, status })))(
     '$workflow stops after one navigation HTTP $status',
     async ({ workflow, status }) => {
       const harness = setup({ stage: 'session', status });
@@ -403,7 +438,7 @@ describe('Provider failures through real scanner workflows without live IO', () 
       denied.map((status) => ({ workflow, status })),
     ),
   )(
-    '$workflow stops after one metadata GraphQL HTTP $status',
+    '$workflow stops after one public metadata HTTP $status',
     async ({ workflow, status }) => {
       const harness = setup({ stage: 'metadata', status });
       await run(harness, workflow);
@@ -476,9 +511,13 @@ describe('Provider failures through real scanner workflows without live IO', () 
 
   it.each(
     workflows.flatMap((workflow) => [
-      { workflow, stage: 'session' as Stage, network: true },
+      ...(workflow === 'analysis'
+        ? [
+            { workflow, stage: 'session' as Stage, network: true },
+            { workflow, stage: 'session' as Stage, status: 503 },
+          ]
+        : []),
       { workflow, stage: 'metadata' as Stage, network: true },
-      { workflow, stage: 'session' as Stage, status: 503 },
       { workflow, stage: 'metadata' as Stage, status: 503 },
     ]),
   )(

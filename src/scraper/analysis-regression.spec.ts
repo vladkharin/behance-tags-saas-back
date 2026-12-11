@@ -95,13 +95,13 @@ describe('Analysis outcomes and recovery', () => {
     } }));
   });
 
-  it('does not treat an HTTP 403 challenge as a rank measurement', async () => {
+  it('does not treat a search HTTP 403 after metadata refresh as a rank measurement', async () => {
     jest.useFakeTimers();
     const browser = mockBrowser(false, 403);
     const analysis = service.analyzeProjectPositions('p1');
     await jest.runAllTimersAsync();
     await analysis;
-    expect((service as any).fetchProjectStats).not.toHaveBeenCalled();
+    expect((service as any).fetchProjectStats).toHaveBeenCalledTimes(1);
     expect(prisma.user.updateMany).not.toHaveBeenCalled();
     expect(prisma.tagPositionHistory.create).not.toHaveBeenCalled();
     expect(browser.close).toHaveBeenCalledTimes(1);

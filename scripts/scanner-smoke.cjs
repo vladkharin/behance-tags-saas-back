@@ -13,6 +13,35 @@ const unavailable = new Proxy(
   },
 );
 const diagnostic = process.argv.includes('--diagnostic');
+function metadataTarget() {
+  const flag = '--metadata-project-url';
+  const at = process.argv.indexOf(flag);
+  if (at < 0 || process.argv.filter((value) => value === flag).length !== 1) {
+    throw new Error(
+      'Provide exactly one --metadata-project-url with a full public Behance gallery URL',
+    );
+  }
+  try {
+    const url = new URL(process.argv[at + 1]);
+    const id = url.pathname.match(/^\/gallery\/(\d+)\/[^/]+\/?$/)?.[1];
+    if (
+      url.protocol !== 'https:' ||
+      !['behance.net', 'www.behance.net'].includes(url.hostname) ||
+      url.port ||
+      url.username ||
+      url.password ||
+      url.search ||
+      url.hash ||
+      !id
+    )
+      throw new Error();
+    return { url: url.href, id };
+  } catch {
+    throw new Error(
+      'Metadata control requires a full HTTPS Behance gallery URL with its public slug',
+    );
+  }
+}
 const phase = (name, details = {}) =>
   console.error(
     JSON.stringify({
@@ -48,7 +77,7 @@ function assertNoOom(values) {
     );
   }
 }
-async function attempt() {
+async function attempt(metadataControl) {
   const service = new ScraperService(
     unavailable,
     new ConfigService(),
@@ -122,11 +151,12 @@ async function attempt() {
     phase('repeated-search-loaded');
     const project = await service.fetchProjectStats(
       instance.page,
-      controlId,
-      token,
+      metadataControl.id,
+      undefined,
+      metadataControl.url,
     );
     if (
-      String(project.id) !== controlId ||
+      String(project.id) !== metadataControl.id ||
       !project.name ||
       !Array.isArray(project.tags)
     ) {
@@ -142,7 +172,9 @@ async function attempt() {
         searchResults: ids.length,
         repeatedSearchResults: repeatedIds.length,
         positiveControlRank: rank,
-        projectIdentityMatches: String(project.id) === controlId,
+        projectIdentityMatches: String(project.id) === metadataControl.id,
+        metadataProjectId: metadataControl.id,
+        metadataSource: 'public-gallery',
         metadataLoaded: true,
         proxyConfigured: Boolean(
           process.env.PROXY_HOST && process.env.PROXY_PORT,
@@ -166,13 +198,14 @@ const watchdog = setTimeout(() => {
   process.exit(1); // The disposable container removes all its child processes.
 }, 120000);
 async function main() {
+  const metadataControl = metadataTarget();
   for (let count = 1; count <= 3; count++) {
     try {
-      await attempt();
+      await attempt(metadataControl);
       return;
     } catch (error) {
       console.error(JSON.stringify({ attempt: count, reason: error.message }));
-      if (count === 3) throw error;
+      if (error.terminal || count === 3) throw error;
     }
   }
 }
