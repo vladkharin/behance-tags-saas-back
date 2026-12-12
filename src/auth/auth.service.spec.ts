@@ -186,7 +186,7 @@ describe('AuthService', () => {
       // Another request atomically consumed the OTP after findUnique but before this write.
       prismaService.user.updateMany.mockResolvedValue({ count: 0 });
 
-      await expect(service.register({ email: 'owner@example.com', password: 'OriginalPassword123!' })).rejects.toThrow(ConflictException);
+      await expect(service.register({ email: 'owner@example.com', password: 'OriginalPassword123!', pendingProject: { url: 'https://behance.net/gallery/123456/Retry' } })).rejects.toThrow(ConflictException);
       expect(prismaService.user.updateMany).toHaveBeenCalledWith(expect.objectContaining({
         where: { id: 'confirming-user', isEmailVerified: false, passwordHash },
       }));
@@ -201,7 +201,7 @@ describe('AuthService', () => {
         'Unique email constraint', { code: 'P2002', clientVersion: 'test', meta: { target: ['email'] } },
       ));
 
-      await expect(service.register({ email: 'owner@example.com', password: 'AnotherPassword123!' })).rejects.toThrow(ConflictException);
+      await expect(service.register({ email: 'owner@example.com', password: 'AnotherPassword123!', pendingProject: { url: 'https://behance.net/gallery/123456/Losing-Draft' } })).rejects.toThrow(ConflictException);
       expect(prismaService.user.updateMany).not.toHaveBeenCalled();
       expect(mailService.sendVerificationCode).not.toHaveBeenCalled();
       expect(jwtService.sign).not.toHaveBeenCalled();
@@ -409,6 +409,7 @@ describe('AuthService', () => {
         name: 'Admin Vlad',
         plan: 'PRO_STREAM',
         tagBalance: 5000,
+        isEmailVerified: true,
       });
 
       const profile = await service.getProfile('admin-id');

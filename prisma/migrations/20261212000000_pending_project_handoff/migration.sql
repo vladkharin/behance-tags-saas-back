@@ -1,0 +1,3 @@
+ALTER TABLE "User" ADD COLUMN IF NOT EXISTS "pendingProjectUrl" TEXT;
+ALTER TABLE "User" ADD COLUMN IF NOT EXISTS "pendingProjectDraftId" TEXT;
+ALTER TABLE "User" ADD COLUMN IF NOT EXISTS "pendingProjectExpiresAt" TIMESTAMP(3);

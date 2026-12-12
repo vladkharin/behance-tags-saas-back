@@ -64,6 +64,34 @@ const report = (
 ) => summarizeInteractions(events, users, internal, since, now);
 
 describe('Unique-browser CTA interactions', () => {
+  it('joins demo own-project intent through verification and explicit project activation while retaining acquisition', () => {
+    const accountWithScan = account(afterRegistration);
+    const ownClick = click({
+      entityId: '/demo#demo_project_submit',
+      source: 'behance',
+      landingPath: '/demo',
+    });
+    const result = report(
+      [ownClick, { ...ownClick, createdAt: at(-9.5) }],
+      [accountWithScan],
+    );
+    expect(result.rows).toHaveLength(1);
+    expect(result.rows[0]).toMatchObject({
+      cta: 'demo_project_submit',
+      path: '/demo',
+      visitors: 1,
+      registered: 1,
+      verified: 1,
+      projectAdded: 1,
+      firstScan: 1,
+    });
+    expect(accountWithScan.productEvents[0].source).toBe('google');
+    for (const path of ['/', '/auth', '/guides/case', '/demo?url=x', '/demo#x'])
+      expect(validCtaPlacement(path, 'demo_project_submit')).toBe(false);
+    expect(validCtaPlacement('/demo', 'demo_project_submit')).toBe(true);
+    expect(validCtaPlacement('/demo', 'demo_register')).toBe(true);
+  });
+
   it.each(['dsgners', 'behance', 'dprofile'])(
     'accepts %s CTA context without creating acquisition observations',
     (source) => {

@@ -24,13 +24,14 @@ async function transform(value: Record<string, unknown>): Promise<CtaDto> {
   return result as CtaDto;
 }
 describe('Public CTA production validation pipeline', () => {
-  it('accepts all seven fixed CTA names and preserves real boolean flags', async () => {
+  it('accepts all fixed CTA names and preserves real boolean flags', async () => {
     for (const [cta, path] of [
       ['landing_register', '/'],
       ['landing_demo', '/'],
       ['guide_register', '/guides/case'],
       ['guide_demo', '/guides/case'],
       ['demo_register', '/demo'],
+      ['demo_project_submit', '/demo'],
       [
         'guide_tags_project_submit',
         '/guides/kak-pravilno-podbirat-tegi-na-behance',
