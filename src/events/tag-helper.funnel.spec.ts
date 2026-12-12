@@ -110,6 +110,16 @@ describe('Read-only admin tag helper projection', () => {
         visitors: 1,
         registered: 1,
         firstScan: 0,
+        verified: 0,
+        projectAdded: 0,
+        reportViewed: 0,
+        returnedToReport: 0,
+        paid: 0,
+        paidAfterFirstScan: 0,
+        visitToRegistrationPct: 100,
+        registrationToFirstScanPct: 0,
+        firstScanToPaymentPct: null,
+        reportToReturnPct: null,
       },
     ]);
     const clauses = productEvent.findMany.mock.calls[0][0].where.OR;

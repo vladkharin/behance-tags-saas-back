@@ -5,6 +5,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../prisma/prisma.service';
 import { EventsService } from './events.service';
+import { GUIDE_PROJECT_SUBMIT_PATHS } from './interactions';
 type Insert = { data: Record<string, unknown>[]; skipDuplicates: boolean };
 const visitorId = '11111111-1111-4111-8111-111111111111';
 function setup() {
@@ -26,6 +27,44 @@ function setup() {
   return { service, productEvent };
 }
 describe('CTA persistence boundary', () => {
+  it('deduplicates valid project-submit facts without storing the project URL or replacing the first context', async () => {
+    const { service, productEvent } = setup();
+    for (const [cta, path] of Object.entries(GUIDE_PROJECT_SUBMIT_PATHS)) {
+      await service.cta(visitorId, path, 'google', cta, '/guides/case');
+      await service.cta(visitorId, path, 'dsgners', cta, path);
+      const calls = productEvent.createMany.mock.calls.slice(-2);
+      expect(calls[0][0]).toMatchObject({
+        data: [
+          {
+            entityId: `${path}#${cta}`,
+            source: 'google',
+            landingPath: '/guides/case',
+            attributionKind: 'client-click',
+            dedupeKey: `cta-v1:${visitorId}:${path}:${cta}`,
+          },
+        ],
+        skipDuplicates: true,
+      });
+      expect(calls[1][0].data[0].dedupeKey).toBe(calls[0][0].data[0].dedupeKey);
+      expect(Object.keys(calls[0][0].data[0]).sort()).toEqual(
+        [
+          'name',
+          'visitorId',
+          'entityId',
+          'source',
+          'landingPath',
+          'attributionKind',
+          'isInternal',
+          'dedupeKey',
+        ].sort(),
+      );
+      await expect(
+        service.cta(visitorId, '/guides/case', 'google', cta),
+      ).rejects.toBeInstanceOf(BadRequestException);
+    }
+    expect(productEvent.createMany).toHaveBeenCalledTimes(4);
+    expect(productEvent.updateMany).not.toHaveBeenCalled();
+  });
   it('inserts only a versioned CTA with a unique-browser key and no free payload', async () => {
     const { service, productEvent } = setup();
     await service.cta(

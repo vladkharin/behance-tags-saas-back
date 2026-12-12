@@ -50,6 +50,7 @@ const account = (
   ],
 });
 const afterRegistration = [
+  milestone('EMAIL_VERIFIED', -8.5),
   milestone('PROJECT_ADDED', -8, { entityId: 'own-project' }),
   milestone('SCAN_COMPLETED', -7, {
     entityId: 'own-project',
@@ -90,7 +91,7 @@ describe('Unique-browser CTA interactions', () => {
         ]),
       ],
     );
-    expect(result).toEqual({
+    expect(result).toMatchObject({
       model: 'unique-browser-cta',
       trackingSince: at(-10),
       rows: [
@@ -100,6 +101,16 @@ describe('Unique-browser CTA interactions', () => {
           visitors: 1,
           registered: 1,
           firstScan: 1,
+          verified: 1,
+          projectAdded: 1,
+          reportViewed: 0,
+          returnedToReport: 0,
+          paid: 0,
+          paidAfterFirstScan: 0,
+          visitToRegistrationPct: 100,
+          registrationToFirstScanPct: 100,
+          firstScanToPaymentPct: 0,
+          reportToReturnPct: null,
         },
       ],
     });

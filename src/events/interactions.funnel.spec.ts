@@ -47,6 +47,7 @@ describe('Admin funnel interaction projection', () => {
         createdAt: realReg.createdAt,
         productEvents: [
           realReg,
+          { name: 'EMAIL_VERIFIED', createdAt: at(-45) },
           { name: 'PROJECT_ADDED', entityId: 'own', createdAt: at(-40) },
           { name: 'SCAN_COMPLETED', entityId: 'own', createdAt: at(-30) },
         ],
@@ -89,6 +90,16 @@ describe('Admin funnel interaction projection', () => {
         visitors: 1,
         registered: 1,
         firstScan: 1,
+        verified: 1,
+        projectAdded: 1,
+        reportViewed: 0,
+        returnedToReport: 0,
+        paid: 0,
+        paidAfterFirstScan: 0,
+        visitToRegistrationPct: 100,
+        registrationToFirstScanPct: 100,
+        firstScanToPaymentPct: 0,
+        reportToReturnPct: null,
       },
     ]);
     expect(result.interactions.model).toBe('unique-browser-cta');
