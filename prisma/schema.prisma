@@ -79,6 +79,11 @@ model User {
   verificationCode        String?
   verificationCodeExpires DateTime?
 
+  // Private signup intent; never a Project or analytics payload.
+  pendingProjectUrl       String?
+  pendingProjectDraftId   String?
+  pendingProjectExpiresAt DateTime?
+
   payments Payment[] // История платежей пользователя
   productEvents ProductEvent[]
 }

@@ -13,9 +13,50 @@ import {
   IsIn,
   IsBoolean,
   MaxLength,
+  IsObject,
+  ValidateNested,
+  ValidateIf,
+  Validate,
+  ValidatorConstraint,
+  ValidatorConstraintInterface,
 } from 'class-validator';
+import { Transform, Type, type TransformFnParams } from 'class-transformer';
+import {
+  normalizeBehanceProjectUrl,
+  PENDING_PROJECT_URL_MAX_LENGTH,
+} from '../pending-project';
+
+@ValidatorConstraint({ name: 'behanceProjectUrl', async: false })
+class BehanceProjectUrlConstraint implements ValidatorConstraintInterface {
+  validate(value: unknown): boolean {
+    return normalizeBehanceProjectUrl(value) !== null;
+  }
+
+  defaultMessage(): string {
+    return 'Укажите ссылку на проект Behance';
+  }
+}
+
+export class PendingProjectDto {
+  // Implicit conversion must not turn a number/object into a URL string.
+  @Transform(
+    (params: TransformFnParams): unknown =>
+      (params.obj as { url?: unknown }).url,
+    { toClassOnly: true },
+  )
+  @IsString()
+  @MaxLength(PENDING_PROJECT_URL_MAX_LENGTH)
+  @Validate(BehanceProjectUrlConstraint)
+  url!: string;
+}
 
 export class RegisterDto {
+  @ValidateIf((_object, value: unknown) => value !== undefined)
+  @IsObject()
+  @ValidateNested()
+  @Type(() => PendingProjectDto)
+  pendingProject?: PendingProjectDto;
+
   @IsOptional() @IsUUID() visitorId?: string;
   @IsOptional() @IsIn(ACQUISITION_SOURCES) acquisitionSource?: string;
 
@@ -37,6 +78,16 @@ export class RegisterDto {
   @IsOptional()
   @IsString()
   name?: string;
+}
+
+export class ClearPendingProjectDto {
+  @Transform(
+    (params: TransformFnParams): unknown =>
+      (params.obj as { draftId?: unknown }).draftId,
+    { toClassOnly: true },
+  )
+  @IsUUID('4')
+  draftId!: string;
 }
 
 export class LoginDto {

@@ -20,6 +20,7 @@ describe('AuthController', () => {
         plan: 'FREE',
         isAdmin: false,
       }),
+      clearPendingProject: jest.fn().mockResolvedValue({ cleared: true }),
     };
 
     const module: TestingModule = await Test.createTestingModule({
@@ -53,5 +54,13 @@ describe('AuthController', () => {
     const res = await controller.getProfile(req);
     expect(res).toHaveProperty('email', 'test@example.com');
     expect(authService.getProfile).toHaveBeenCalledWith('u-1');
+  });
+
+  it('clears only the authenticated owner and submitted generation', async () => {
+    const dto = { draftId: '11111111-1111-4111-8111-111111111111' };
+    expect(
+      await controller.clearPendingProject({ user: { id: 'u-1' } }, dto),
+    ).toEqual({ cleared: true });
+    expect(authService.clearPendingProject).toHaveBeenCalledWith('u-1', dto);
   });
 });

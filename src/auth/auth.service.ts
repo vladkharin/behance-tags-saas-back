@@ -8,18 +8,39 @@ import {
   NotFoundException,
   UnauthorizedException,
   ServiceUnavailableException,
+  Logger,
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { PrismaService } from '../prisma/prisma.service';
 import { ConfigService } from '@nestjs/config';
 import { MailService } from '../mail/mail.service';
 import * as bcrypt from 'bcrypt';
-import { randomInt } from 'crypto';
+import { randomInt, randomUUID } from 'crypto';
+import { Cron, CronExpression } from '@nestjs/schedule';
 import { Prisma, type User } from '@prisma/client';
-import { RegisterDto, LoginDto, VerifyCodeDto, ResendCodeDto } from './dto/auth.dto';
+import {
+  RegisterDto,
+  LoginDto,
+  VerifyCodeDto,
+  ResendCodeDto,
+  ClearPendingProjectDto,
+} from './dto/auth.dto';
+import {
+  normalizeBehanceProjectUrl,
+  PENDING_PROJECT_TTL_MS,
+  isPendingProjectDraftId,
+} from './pending-project';
+
+const CLEARED_PENDING_PROJECT = {
+  pendingProjectUrl: null,
+  pendingProjectDraftId: null,
+  pendingProjectExpiresAt: null,
+} as const;
 
 @Injectable()
 export class AuthService {
+  private readonly logger = new Logger(AuthService.name);
+
   constructor(
     private prisma: PrismaService,
     private jwtService: JwtService,
@@ -53,6 +74,8 @@ export class AuthService {
   }
 
   async register(dto: RegisterDto) {
+    // Validate before any account writes or mail, including direct service use.
+    const pendingUrl = this.registrationPendingProjectUrl(dto);
     const candidate = await this.prisma.user.findUnique({
       where: { email: dto.email.toLowerCase().trim() },
     });
@@ -73,14 +96,30 @@ export class AuthService {
         );
       }
 
-      const updated = await this.prisma.user.updateMany({
-        where: { id: candidate.id, isEmailVerified: false, passwordHash: candidate.passwordHash },
-        data: {
-          name: dto.name || candidate.name,
-          verificationCode: code,
-          verificationCodeExpires: expiresAt,
-        },
-      });
+      const updated = await this.prisma.user
+        .updateMany({
+          where: {
+            id: candidate.id,
+            isEmailVerified: false,
+            passwordHash: candidate.passwordHash,
+          },
+          data: {
+            name: dto.name || candidate.name,
+            verificationCode: code,
+            verificationCodeExpires: expiresAt,
+            ...(pendingUrl ? this.pendingProjectData(pendingUrl) : {}),
+          },
+        })
+        .catch((error: unknown) => {
+          // Prisma diagnostics can contain write arguments. Keep private draft
+          // URLs out of Nest's unhandled-error logger.
+          if (pendingUrl) {
+            throw new ServiceUnavailableException(
+              'Не удалось сохранить регистрацию. Попробуйте ещё раз.',
+            );
+          }
+          throw error;
+        });
       if (updated.count !== 1) throw new ConflictException('Почта уже подтверждена. Войдите с паролем.');
 
       await this.sendCode(candidate.email, code, candidate.name);
@@ -104,6 +143,7 @@ export class AuthService {
           isEmailVerified: false,
           verificationCode: code,
           verificationCodeExpires: expiresAt,
+          ...(pendingUrl ? this.pendingProjectData(pendingUrl) : {}),
         },
       });
     } catch (error) {
@@ -114,10 +154,24 @@ export class AuthService {
           'Регистрация на этот email уже начата. Используйте исходный пароль или войдите в аккаунт.',
         );
       }
+      if (pendingUrl) {
+        throw new ServiceUnavailableException(
+          'Не удалось сохранить регистрацию. Попробуйте ещё раз.',
+        );
+      }
       throw error;
     }
 
-    await this.events?.registered(user, dto);
+    // Keep private signup intent out of telemetry, including its call arguments.
+    await this.events?.registered(
+      { id: user.id, email: user.email, createdAt: user.createdAt },
+      {
+        visitorId: dto.visitorId,
+        acquisitionSource: dto.acquisitionSource,
+        acquisitionLandingPath: dto.acquisitionLandingPath,
+        analyticsInternal: dto.analyticsInternal,
+      },
+    );
     await this.sendCode(user.email, code, user.name);
 
     return {
@@ -266,6 +320,9 @@ export class AuthService {
   }
 
   async getProfile(userId: string) {
+    if (!userId) {
+      throw new UnauthorizedException('Пользователь не найден');
+    }
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
       select: {
@@ -277,6 +334,9 @@ export class AuthService {
         planExpiresAt: true,
         createdAt: true,
         isEmailVerified: true,
+        pendingProjectUrl: true,
+        pendingProjectDraftId: true,
+        pendingProjectExpiresAt: true,
       },
     });
 
@@ -284,9 +344,104 @@ export class AuthService {
       throw new UnauthorizedException('Пользователь не найден');
     }
 
+    const {
+      pendingProjectUrl,
+      pendingProjectDraftId,
+      pendingProjectExpiresAt,
+      ...profile
+    } = user;
+    const now = new Date();
+    if (
+      user.isEmailVerified &&
+      pendingProjectExpiresAt &&
+      pendingProjectExpiresAt <= now
+    ) {
+      // Generation CAS: a stale GET must never clear a newer accepted save.
+      try {
+        await this.prisma.user.updateMany({
+          where: {
+            id: user.id,
+            pendingProjectDraftId,
+            pendingProjectExpiresAt: { lte: now },
+          },
+          data: CLEARED_PENDING_PROJECT,
+        });
+      } catch {
+        // Logical expiry still applies if physical cleanup is unavailable.
+        this.logger.error('Could not expire pending project draft');
+      }
+    }
+    const normalizedUrl = normalizeBehanceProjectUrl(pendingProjectUrl);
+    const pendingProject =
+      user.isEmailVerified &&
+      normalizedUrl &&
+      isPendingProjectDraftId(pendingProjectDraftId) &&
+      pendingProjectExpiresAt &&
+      pendingProjectExpiresAt > now
+        ? {
+            url: normalizedUrl,
+            draftId: pendingProjectDraftId,
+            expiresAt: pendingProjectExpiresAt.toISOString(),
+          }
+        : null;
+
     return {
-      ...user,
+      ...profile,
       isAdmin: this.checkIsAdmin(user.email),
+      pendingProject,
+    };
+  }
+
+  async clearPendingProject(userId: string, dto: ClearPendingProjectDto) {
+    if (!userId) {
+      throw new UnauthorizedException('Пользователь не найден');
+    }
+    if (!isPendingProjectDraftId(dto?.draftId)) {
+      throw new BadRequestException('Некорректный черновик проекта');
+    }
+    const cleared = await this.prisma.user.updateMany({
+      where: {
+        id: userId,
+        isEmailVerified: true,
+        pendingProjectDraftId: dto.draftId,
+      },
+      data: CLEARED_PENDING_PROJECT,
+    });
+    return { cleared: cleared.count === 1 };
+  }
+
+  @Cron(CronExpression.EVERY_HOUR, { name: 'expire-pending-projects' })
+  async clearExpiredPendingProjects() {
+    try {
+      await this.prisma.user.updateMany({
+        where: { pendingProjectExpiresAt: { lte: new Date() } },
+        data: CLEARED_PENDING_PROJECT,
+      });
+    } catch {
+      // Do not log Prisma errors: they can include private query values.
+      this.logger.error('Could not expire pending project drafts');
+    }
+  }
+
+  private registrationPendingProjectUrl(dto: RegisterDto): string | null {
+    if (dto.pendingProject === undefined) return null;
+    if (
+      !dto.pendingProject ||
+      typeof dto.pendingProject !== 'object' ||
+      Array.isArray(dto.pendingProject)
+    ) {
+      throw new BadRequestException('Укажите ссылку на проект Behance');
+    }
+    const url = normalizeBehanceProjectUrl(dto.pendingProject.url);
+    if (!url) throw new BadRequestException('Укажите ссылку на проект Behance');
+    return url;
+  }
+
+  private pendingProjectData(url: string) {
+    return {
+      pendingProjectUrl: url,
+      pendingProjectDraftId: randomUUID(),
+      pendingProjectExpiresAt: new Date(Date.now() + PENDING_PROJECT_TTL_MS),
     };
   }
 

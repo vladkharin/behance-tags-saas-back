@@ -12,6 +12,7 @@ export const CTA_IDS = [
   'guide_register',
   'guide_demo',
   'demo_register',
+  'demo_project_submit',
   'guide_tags_project_submit',
   'guide_stats_project_submit',
 ] as const;
@@ -32,7 +33,10 @@ export function validCtaPlacement(path: unknown, cta: unknown): path is string {
     );
   if (cta.startsWith('landing_')) return cleanPath === '/';
   if (cta.startsWith('guide_')) return /^\/guides\/[a-z0-9-]+$/.test(cleanPath);
-  return cta === 'demo_register' && cleanPath === '/demo';
+  return (
+    (cta === 'demo_register' || cta === 'demo_project_submit') &&
+    cleanPath === '/demo'
+  );
 }
 export function parseCtaEntity(
   value: unknown,

@@ -27,6 +27,59 @@ function setup() {
   return { service, productEvent };
 }
 describe('CTA persistence boundary', () => {
+  it('records the demo own-project submit as a fixed URL-free placement without widening source categories', async () => {
+    const { service, productEvent } = setup();
+    await service.cta(
+      visitorId,
+      '/demo',
+      'behance',
+      'demo_project_submit',
+      '/demo',
+    );
+    await service.cta(
+      visitorId,
+      '/demo',
+      'campaign',
+      'demo_project_submit',
+      '/',
+    );
+    expect(productEvent.createMany.mock.calls[0][0]).toEqual({
+      data: [
+        {
+          name: 'CTA_CLICK',
+          visitorId,
+          entityId: '/demo#demo_project_submit',
+          source: 'behance',
+          landingPath: '/demo',
+          attributionKind: 'client-click',
+          isInternal: false,
+          dedupeKey: `cta-v1:${visitorId}:/demo:demo_project_submit`,
+        },
+      ],
+      skipDuplicates: true,
+    });
+    expect(productEvent.createMany.mock.calls[1][0].data[0].dedupeKey).toBe(
+      productEvent.createMany.mock.calls[0][0].data[0].dedupeKey,
+    );
+    for (const path of [
+      '/',
+      '/auth',
+      '/guides/case',
+      '/demo?url=private',
+      '/demo#private',
+    ])
+      await expect(
+        service.cta(visitorId, path, 'direct', 'demo_project_submit'),
+      ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      service.cta(visitorId, '/demo', 'demo', 'demo_project_submit'),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(productEvent.createMany).toHaveBeenCalledTimes(2);
+    expect(JSON.stringify(productEvent.createMany.mock.calls)).not.toContain(
+      'behance.net',
+    );
+  });
+
   it('deduplicates valid project-submit facts without storing the project URL or replacing the first context', async () => {
     const { service, productEvent } = setup();
     for (const [cta, path] of Object.entries(GUIDE_PROJECT_SUBMIT_PATHS)) {
