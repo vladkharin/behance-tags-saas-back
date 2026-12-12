@@ -24,13 +24,21 @@ async function transform(value: Record<string, unknown>): Promise<CtaDto> {
   return result as CtaDto;
 }
 describe('Public CTA production validation pipeline', () => {
-  it('accepts all five fixed CTA names and preserves real boolean flags', async () => {
+  it('accepts all seven fixed CTA names and preserves real boolean flags', async () => {
     for (const [cta, path] of [
       ['landing_register', '/'],
       ['landing_demo', '/'],
       ['guide_register', '/guides/case'],
       ['guide_demo', '/guides/case'],
       ['demo_register', '/demo'],
+      [
+        'guide_tags_project_submit',
+        '/guides/kak-pravilno-podbirat-tegi-na-behance',
+      ],
+      [
+        'guide_stats_project_submit',
+        '/guides/statistika-behance-i-pozicii-po-tegam',
+      ],
     ]) {
       for (const internal of [false, true]) {
         const result = await transform({ ...payload, cta, path, internal });
@@ -74,6 +82,7 @@ describe('Public CTA production validation pipeline', () => {
       email: 'private@example.test',
       referrer: 'https://other.example/?token=private',
       ip: '192.0.2.1',
+      projectUrl: 'https://www.behance.net/gallery/123/private-project',
     });
     expect(Object.keys(result).sort()).toEqual(Object.keys(payload).sort());
     expect(result).toMatchObject(payload);

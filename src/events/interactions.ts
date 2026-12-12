@@ -12,13 +12,24 @@ export const CTA_IDS = [
   'guide_register',
   'guide_demo',
   'demo_register',
+  'guide_tags_project_submit',
+  'guide_stats_project_submit',
 ] as const;
 export type CtaId = (typeof CTA_IDS)[number];
+export const GUIDE_PROJECT_SUBMIT_PATHS = {
+  guide_tags_project_submit: '/guides/kak-pravilno-podbirat-tegi-na-behance',
+  guide_stats_project_submit: '/guides/statistika-behance-i-pozicii-po-tegam',
+} as const;
 export const isCtaId = (value: unknown): value is CtaId =>
   typeof value === 'string' && (CTA_IDS as readonly string[]).includes(value);
 export function validCtaPlacement(path: unknown, cta: unknown): path is string {
   const cleanPath = cleanLanding(path);
   if (!cleanPath || !isCtaId(cta)) return false;
+  if (cta in GUIDE_PROJECT_SUBMIT_PATHS)
+    return (
+      cleanPath ===
+      GUIDE_PROJECT_SUBMIT_PATHS[cta as keyof typeof GUIDE_PROJECT_SUBMIT_PATHS]
+    );
   if (cta.startsWith('landing_')) return cleanPath === '/';
   if (cta.startsWith('guide_')) return /^\/guides\/[a-z0-9-]+$/.test(cleanPath);
   return cta === 'demo_register' && cleanPath === '/demo';
@@ -41,8 +52,20 @@ export interface InteractionRow {
   path: string;
   visitors: number;
   registered: number;
+  verified: number;
+  projectAdded: number;
   firstScan: number;
+  reportViewed: number;
+  returnedToReport: number;
+  paid: number;
+  paidAfterFirstScan: number;
+  visitToRegistrationPct: number | null;
+  registrationToFirstScanPct: number | null;
+  firstScanToPaymentPct: number | null;
+  reportToReturnPct: number | null;
 }
+const pct = (count: number, denominator: number) =>
+  denominator ? Math.round((count / denominator) * 1000) / 10 : null;
 
 export function summarizeInteractions(
   events: AcquisitionEvent[],
@@ -112,7 +135,22 @@ export function summarizeInteractions(
     if (click.createdAt < since || excluded.has(visitorId)) continue;
     const key = JSON.stringify([entity.path, entity.cta]);
     if (!rows.has(key))
-      rows.set(key, { ...entity, visitors: 0, registered: 0, firstScan: 0 });
+      rows.set(key, {
+        ...entity,
+        visitors: 0,
+        registered: 0,
+        verified: 0,
+        projectAdded: 0,
+        firstScan: 0,
+        reportViewed: 0,
+        returnedToReport: 0,
+        paid: 0,
+        paidAfterFirstScan: 0,
+        visitToRegistrationPct: null,
+        registrationToFirstScanPct: null,
+        firstScanToPaymentPct: null,
+        reportToReturnPct: null,
+      });
     const row = rows.get(key)!;
     row.visitors++;
     const registration = firstAccounts.get(visitorId);
@@ -124,32 +162,82 @@ export function summarizeInteractions(
       continue;
     row.registered++;
     const after = registration.event.createdAt;
+    const milestones = registration.user.productEvents
+      .filter((event) => event.createdAt >= after && event.createdAt <= now)
+      .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
+    const verified = milestones.find(
+      (event) => event.name === 'EMAIL_VERIFIED',
+    );
     // The server's project-added and scan events must belong to this same account
     // and entity. A scan from another project/account cannot activate the click.
-    const added = registration.user.productEvents.filter(
+    const added = milestones.filter(
       (event) =>
+        verified &&
         event.name === 'PROJECT_ADDED' &&
         event.entityId &&
-        event.createdAt >= after &&
-        event.createdAt <= now,
+        event.createdAt >= verified.createdAt,
     );
-    const successful = registration.user.productEvents.some(
+    const successful = milestones.filter(
       (event) =>
         event.name === 'SCAN_COMPLETED' &&
         event.entityId &&
-        event.createdAt >= after &&
-        event.createdAt >= click.createdAt &&
-        event.createdAt <= now &&
         added.some(
           (project) =>
             project.entityId === event.entityId &&
             project.createdAt <= event.createdAt,
         ),
     );
-    if (successful) row.firstScan++;
+    const scan = successful[0];
+    const views = milestones.filter(
+      (event) =>
+        event.name === 'REPORT_VIEWED' &&
+        event.source === 'client' &&
+        event.entityId &&
+        successful.some(
+          (success) =>
+            success.entityId === event.entityId &&
+            success.createdAt <= event.createdAt,
+        ),
+    );
+    // A scheduled scan is product activity, not a human return. Require an
+    // explicit view of the same completed report on a later calendar day UTC.
+    const returned = views.some((view, index) =>
+      views
+        .slice(0, index)
+        .some(
+          (earlier) =>
+            earlier.entityId === view.entityId &&
+            earlier.createdAt.toISOString().slice(0, 10) <
+              view.createdAt.toISOString().slice(0, 10),
+        ),
+    );
+    const payments = milestones.filter(
+      (event) =>
+        event.name === 'PAYMENT_COMPLETED' &&
+        ['robokassa-live', 'lava'].includes(event.source || ''),
+    );
+    if (verified) row.verified++;
+    if (added.length) row.projectAdded++;
+    if (scan) row.firstScan++;
+    if (views.length) row.reportViewed++;
+    if (returned) row.returnedToReport++;
+    if (payments.length) row.paid++;
+    if (scan && payments.some((payment) => payment.createdAt >= scan.createdAt))
+      row.paidAfterFirstScan++;
+  }
+  for (const row of rows.values()) {
+    row.visitToRegistrationPct = pct(row.registered, row.visitors);
+    row.registrationToFirstScanPct = pct(row.firstScan, row.registered);
+    row.firstScanToPaymentPct = pct(row.paidAfterFirstScan, row.firstScan);
+    row.reportToReturnPct = pct(row.returnedToReport, row.reportViewed);
   }
   return {
     model: 'unique-browser-cta' as const,
+    milestoneModel: 'verified-own-project-v1' as const,
+    cohort: 'first-cta-per-browser-path' as const,
+    returnDefinition: 'same-project-later-utc-day' as const,
+    since,
+    until: now,
     trackingSince:
       [...firstClicks.values()].sort(
         (a, b) => a.event.createdAt.getTime() - b.event.createdAt.getTime(),

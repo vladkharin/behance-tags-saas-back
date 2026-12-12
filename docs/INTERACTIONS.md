@@ -31,6 +31,15 @@ existing request-address policy. It accepts:
 | guide_register | `/guides/<slug>` |
 | guide_demo | `/guides/<slug>` |
 | demo_register | `/demo` |
+| guide_tags_project_submit | `/guides/kak-pravilno-podbirat-tegi-na-behance` only |
+| guide_stats_project_submit | `/guides/statistika-behance-i-pozicii-po-tegam` only |
+
+The two project-submit IDs represent submission of a client-validated, normalized
+Behance project link, not typing, a button click with invalid input, an anonymous
+scan or a guaranteed project addition. The actual link is held only by the
+existing pending-project handoff; it is not an analytics field. Registration,
+email confirmation and explicit project addition still use their existing paths.
+As with all public CTA events, forged requests cannot prove valid input or a person.
 
 Invalid values in the defined fields are rejected: unknown CTA names, mismatched
 placements, raw URLs, queries, fragments and email strings are not valid context.
@@ -59,8 +68,9 @@ return HTTP 503 rather than falsely acknowledging persistence. Ordinary telemetr
 failures remain best-effort and must not interrupt navigation or signup.
 
 The fixed `dsgners`, `behance` and `dprofile` labels are accepted from the existing first-touch context, as
-described in [ACQUISITION.md](ACQUISITION.md). It adds no CTA names or placements,
-UTM fields, new attribution rule, historical reclassification or schema migration.
+described in [ACQUISITION.md](ACQUISITION.md). The guide-submit extension adds only
+the two fixed CTA/path pairs above, without UTM fields, a new attribution rule,
+historical reclassification or a schema migration.
 An existing first touch is not replaced when a later marked article link is used;
 all source labels remain forgeable client measurements. CTA source context does
 not itself establish a visit or make a registration enter the observed cohort.
@@ -72,10 +82,18 @@ The added response is:
 ```json
 {
   "model": "unique-browser-cta",
+  "milestoneModel": "verified-own-project-v1",
+  "cohort": "first-cta-per-browser-path",
+  "returnDefinition": "same-project-later-utc-day",
+  "since": "2026-11-12T12:00:00.000Z",
+  "until": "2026-12-12T12:00:00.000Z",
   "trackingSince": "2026-12-08T12:00:00.000Z",
   "rows": [
     { "cta": "landing_register", "path": "/", "visitors": 1,
-      "registered": 0, "firstScan": 0 }
+      "registered": 0, "verified": 0, "projectAdded": 0, "firstScan": 0,
+      "reportViewed": 0, "returnedToReport": 0, "paid": 0, "paidAfterFirstScan": 0,
+      "visitToRegistrationPct": 0, "registrationToFirstScanPct": null,
+      "firstScanToPaymentPct": null, "reportToReturnPct": null }
   ]
 }
 ```
@@ -85,6 +103,10 @@ internal diagnostics; it is not an invented deployment or marketing start date.
 Rows use the existing rolling 30-day reporting window and only valid recorded
 CTA_CLICK/client-click rows. The first event for each UUID/path/CTA is selected
 before the time filter, so a duplicate cannot rejuvenate an aged-out click.
+`since`/`until` bound the click cohort and observation cutoff, respectively. All
+downstream events must occur after registration and no later than `until`.
+First-touch acquisition remains a separate cohort; its denominator is not used
+for CTA rates. Source labels from different reports must not be added as people.
 
 Known server QA email exclusions and all sticky internal visitor flags apply
 before aggregation, including a concurrently inserted internal event for another
@@ -96,11 +118,39 @@ For each row:
 - `visitors` counts distinct eligible UUIDs with a recorded click;
 - `registered` counts those identifiers' first account registration only when
   both account creation and the server REGISTERED event are at or after the click;
-- `firstScan` counts a first qualifying successful scan after that registration
-  and click, of a project with an earlier PROJECT_ADDED event under the same
+- `verified` requires an EMAIL_VERIFIED event after registration;
+- `projectAdded` requires PROJECT_ADDED after that verification;
+- `firstScan` counts a first qualifying successful scan after those steps,
+  of a project with an earlier PROJECT_ADDED event under the same
   account and project identifier. A different account/project, an unfinished
   import, failure or report view cannot supply this step. Scheduled successful
-  scans can qualify; they do not prove a human return visit.
+  scans can qualify; they do not prove a human return visit;
+- `reportViewed` requires an authenticated client REPORT_VIEWED event after a
+  qualifying successful scan of the same own project;
+- `returnedToReport` requires another such client view of the same project on
+  a later UTC calendar day. Same-day reloads, a different project's report and
+  scheduled scans do not qualify. This is a later-day return, not 24-hour or D7
+  retention, and does not infer a past return from missing events;
+- `paid` counts a live `robokassa-live`/`lava` PAYMENT_COMPLETED after registration;
+  payment may precede activation. `paidAfterFirstScan` additionally requires the
+  payment to follow the qualifying first scan. Test/unknown payment sources do
+  not count. All counts are per eligible browser's first registered account,
+  not counts of scans, report views or orders.
+
+`visitToRegistrationPct = registered / visitors`,
+`registrationToFirstScanPct = firstScan / registered`,
+`firstScanToPaymentPct = paidAfterFirstScan / firstScan` and
+`reportToReturnPct = returnedToReport / reportViewed`, rounded to one decimal
+percent. A zero denominator returns `null`, not an invented zero conversion.
+The added `milestoneModel` makes explicit that firstScan now requires verification
+before project addition; legacy rows without that recorded sequence stay incomplete.
+
+`POST /events/report-viewed` retains JWT, current ownership and completed-report
+checks. Its daily UTC dedupe key is
+`report-view-v2:<userId>:<projectId>:<YYYY-MM-DD>`; repeated renders in the same
+day do not increase counts and the next day can be measured. Historical lifetime
+deduped REPORT_VIEWED rows remain unchanged and may supply the first genuine view.
+This changes collection only for future views; no old returns are backfilled.
 
 A client-declared registration may link to a genuine recorded CTA even when visit
 transport was blocked. That does not turn it into observed acquisition: the
@@ -117,10 +167,21 @@ click timestamps. A recorded relationship is not proof that the CTA caused the
 registration or successful scan. Deleted users and missing event history remain
 unrecoverable from this projection.
 
+For future operator QA, enable the existing explicit analytics opt-out before
+visiting public pages: `?beranked_qa=1` sets the browser's sticky
+`beranked:analytics-excluded=1` marker. Known configured QA/admin registrations
+are also excluded. The query flag is not an acquisition field or campaign.
+The admin funnel's "Внутренние проверки этого браузера" section provides
+"Исключить этот браузер" for the same opt-out. Re-enabling future visits creates
+a new browser identifier; it does not undo exclusions on the old one.
+Do not silently label unknown `direct` UUIDs as QA, delete them or retrospectively
+guess their origin. An unmarked UUID is not proof of an external human visitor.
+
 ## Verification
 
 Unit tests exercise allowed DTOs/privacy boundaries, unique keys, sticky flags
 and explicit-mark failure acknowledgement, temporal ordering, account/project
-ownership, version gating, window aging, overlapping rows and read-only QA
+ownership, ordered verification, live/test payment separation, later-UTC-day
+report returns, source preservation, version gating, window aging, overlapping rows and read-only QA
 filtering. No schema migration, real user, job, payment, email or production test
 mutation is required for this release.

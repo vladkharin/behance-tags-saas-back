@@ -128,7 +128,16 @@ export class EventsService {
     });
     if (!project?.lastAnalyzedAt)
       throw new NotFoundException('Готовый отчёт не найден');
-    await this.record('REPORT_VIEWED', userId, project.id, 'client');
+    // Keep repeated renders deduplicated but allow a real later-day return to
+    // be observed. UTC buckets are explicit in the admin report contract.
+    const day = new Date().toISOString().slice(0, 10);
+    await this.record(
+      'REPORT_VIEWED',
+      userId,
+      project.id,
+      'client',
+      `report-view-v2:${userId}:${project.id}:${day}`,
+    );
     return { success: true };
   }
 

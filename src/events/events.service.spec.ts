@@ -1,7 +1,14 @@
 import { EventsService, summarizeCohort } from './events.service';
 import { NotFoundException } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { PrismaService } from '../prisma/prisma.service';
+type EventInsert = {
+  data: { name: string; dedupeKey: string }[];
+  skipDuplicates: boolean;
+};
 const at = (n: number) => new Date(1700000000000 + n * 1000);
 describe('Product measurement', () => {
+  afterEach(() => jest.useRealTimers());
   it('counts an ordered registration cohort without treating repeated scans as users', () => {
     const result = summarizeCohort([
       {
@@ -53,7 +60,10 @@ describe('Product measurement', () => {
       project: { findFirst: jest.fn().mockResolvedValue(null) },
       productEvent: { createMany: jest.fn() },
     };
-    const service = new EventsService(prisma as any, {} as any);
+    const service = new EventsService(
+      prisma as unknown as PrismaService,
+      new ConfigService(),
+    );
     await expect(
       service.reportViewed('owner', 'foreign-project'),
     ).rejects.toBeInstanceOf(NotFoundException);
@@ -72,24 +82,41 @@ describe('Product measurement', () => {
     );
   });
   it('deduplicates visible reports and does not break the product when telemetry fails', async () => {
+    jest.useFakeTimers().setSystemTime(new Date('2026-12-12T10:00:00Z'));
     const prisma = {
       project: {
         findFirst: jest
           .fn()
           .mockResolvedValue({ id: 'mine', lastAnalyzedAt: at(1) }),
       },
-      productEvent: { createMany: jest.fn() },
+      productEvent: {
+        createMany: jest
+          .fn<Promise<{ count: number }>, [EventInsert]>()
+          .mockResolvedValue({ count: 1 }),
+      },
     };
-    const service = new EventsService(prisma as any, {} as any);
+    const service = new EventsService(
+      prisma as unknown as PrismaService,
+      new ConfigService(),
+    );
     await service.reportViewed('owner', 'mine');
     expect(prisma.productEvent.createMany).toHaveBeenCalledWith({
       data: [
         expect.objectContaining({
           name: 'REPORT_VIEWED',
           userId: 'owner',
-          dedupeKey: 'REPORT_VIEWED:owner:mine',
+          dedupeKey: 'report-view-v2:owner:mine:2026-12-12',
         }),
       ],
+      skipDuplicates: true,
+    });
+    await service.reportViewed('owner', 'mine');
+    const first = prisma.productEvent.createMany.mock.calls[0][0];
+    expect(prisma.productEvent.createMany.mock.calls[1][0]).toEqual(first);
+    jest.setSystemTime(new Date('2026-12-13T00:01:00Z'));
+    await service.reportViewed('owner', 'mine');
+    expect(prisma.productEvent.createMany.mock.calls[2][0]).toMatchObject({
+      data: [{ dedupeKey: 'report-view-v2:owner:mine:2026-12-13' }],
       skipDuplicates: true,
     });
     prisma.productEvent.createMany.mockRejectedValue(
