@@ -126,6 +126,10 @@ describe('Acquisition persistence boundaries', () => {
   });
   it.each([
     ['dsgners', 'google'],
+    ['dsgners-case-presentation', 'dsgners-uiux-query-selection'],
+    ['dsgners-uiux-query-selection', 'dsgners-case-presentation'],
+    ['google', 'dsgners-case-presentation'],
+    ['google', 'dsgners-uiux-query-selection'],
     ['google', 'dsgners'],
     ['behance', 'dsgners'],
     ['google', 'behance'],
@@ -175,7 +179,12 @@ describe('Acquisition persistence boundaries', () => {
       expect(pageQuery?.orderBy).toEqual([{ createdAt: 'asc' }, { id: 'asc' }]);
     },
   );
-  it.each(['dsgners', 'dprofile'])(
+  it.each([
+    'dsgners',
+    'dsgners-case-presentation',
+    'dsgners-uiux-query-selection',
+    'dprofile',
+  ])(
     'retains a %s declaration as fallback without inventing a visit or bypassing QA',
     async (source) => {
       const { service, productEvent } = setup();

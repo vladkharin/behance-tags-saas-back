@@ -59,7 +59,18 @@ describe('Acquisition boundary DTOs', () => {
       forbidNonWhitelisted: false,
       transformOptions: { enableImplicitConversion: true },
     });
-    expect(ACQUISITION_SOURCES).toContain('behance');
+    expect(ACQUISITION_SOURCES).toEqual([
+      'direct',
+      'google',
+      'yandex',
+      'referral',
+      'campaign',
+      'dsgners',
+      'dsgners-case-presentation',
+      'dsgners-uiux-query-selection',
+      'behance',
+      'dprofile',
+    ]);
     expect(ACQUISITION_SOURCES).toContain('dprofile');
     for (const source of ACQUISITION_SOURCES) {
       expect(validSource(source)).toBe(true);
@@ -110,6 +121,12 @@ describe('Acquisition boundary DTOs', () => {
     });
     for (const source of [
       'DSGNERS',
+      'dsgners-case-presentation-extra',
+      'prefix-dsgners-case-presentation',
+      'dsgners-uiux-query-selection-extra',
+      'prefix-dsgners-uiux-query-selection',
+      'Dsgners-case-presentation',
+      'dsgners-uiux-query-selection ',
       'dsgners ',
       'dsgners.ru',
       'BEHANCE',

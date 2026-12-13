@@ -9,7 +9,7 @@ accounting revenue. Client-side source labels remain untrusted measurements.
 
 `POST /events/visit` accepts existing `visitorId` (UUID), `path`, and `source`, plus
 optional `landingPath` and boolean `internal`. Supported source labels are
-`direct`, `google`, `yandex`, `referral`, `campaign`, `dsgners`, `behance`, `dprofile`. Paths are bounded to 200
+`direct`, `google`, `yandex`, `referral`, `campaign`, `dsgners`, `dsgners-case-presentation`, `dsgners-uiux-query-selection`, `behance`, `dprofile`. Paths are bounded to 200
 characters and the public `/`, `/tags[/slug]`, `/guides[/slug]`, `/plans`, `/help`,
 `/demo`, `/auth` routes; full URLs, queries, fragments and email characters are
 rejected. No referrer URLs, UTM values, IPs, user agents, emails, passwords or OTPs
@@ -42,9 +42,11 @@ registration or verification.
 
 ### Fixed article source: dsgners
 
-The frontend classifies only the exact marked combination
-`utm_source=dsgners&utm_medium=article&utm_campaign=behance-stats-20261210`
-as `dsgners`, captured with the existing first-touch context. The backend accepts
+The frontend classifies the existing exact article markers as `dsgners`: the
+combination `utm_source=dsgners&utm_medium=article` with one of the campaigns
+`behance-stats-20261210`, `behance-search-diary-20261212` or
+`behance-control-search-20261213`. Each key must occur exactly once. These existing
+publications keep their shared category and existing first-touch context. The backend accepts
 that fixed source label for visits, optional registration context and CTA events.
 The frontend sends only the label; unknown UTM fields submitted by another client
 are stripped by the validation whitelist and are not forwarded or stored. Other
@@ -59,6 +61,30 @@ observed cohort. QA exclusion, server milestone ordering and qualifying live
 payment confirmation rules apply identically. No schema migration or backfill is
 needed. Older clients may keep sending existing categories or omit signup context.
 Deploy backend support before the frontend starts sending the new category.
+
+### Separate posting-pilot article sources
+
+Two additional exact marker combinations are classified separately:
+
+| Fixed source label | Exact campaign (with `utm_source=dsgners&utm_medium=article`) |
+| --- | --- |
+| `dsgners-case-presentation` | `beranked-case-presentation-202612` |
+| `dsgners-uiux-query-selection` | `beranked-uiux-query-selection-202612` |
+
+All three keys must occur once with exact, case-sensitive values. Partial,
+duplicated, prefixed, suffixed and other campaign markings remain `campaign`. The
+backend accepts only these fixed labels through the existing visit, registration,
+CTA and tag-helper contracts; it does not store raw UTM values or publication URLs.
+These rows distinguish measured first-touch browser cohorts, not publication
+views, unique people, verified referrals or accounting revenue. A copied marker
+can produce the same label. The three older Dsgners campaigns remain `dsgners`.
+
+An existing first touch is still authoritative for 30 days; later pilot links do
+not replace it. Internal/sticky exclusions, observed-vs-declared attribution and
+server milestone/payment rules apply unchanged. No migration, retrospective
+reclassification, backfill, account exclusion or campaign baseline is added.
+Deploy backend support before the frontend; support alone does not mean either
+article is published or that any external traffic has occurred.
 
 ### Fixed portfolio source: behance
 

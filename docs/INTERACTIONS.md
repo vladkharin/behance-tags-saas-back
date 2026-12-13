@@ -18,7 +18,7 @@ existing request-address policy. It accepts:
 
 - `visitorId`: client UUID, with the same validation as visits;
 - `path`: current allowlisted public path, max 200 characters;
-- `source`: `direct`, `google`, `yandex`, `referral`, `campaign`, `dsgners`, `behance` or `dprofile` from the saved
+- `source`: `direct`, `google`, `yandex`, `referral`, `campaign`, `dsgners`, `dsgners-case-presentation`, `dsgners-uiux-query-selection`, `behance` or `dprofile` from the saved
   first-touch context;
 - optional `landingPath`: the saved first-touch public path, with the same bounds;
 - optional boolean `internal`;
@@ -67,7 +67,7 @@ as the visit opt-out already does. Flags are sticky. Internal insert/mark failur
 return HTTP 503 rather than falsely acknowledging persistence. Ordinary telemetry
 failures remain best-effort and must not interrupt navigation or signup.
 
-The fixed `dsgners`, `behance` and `dprofile` labels are accepted from the existing first-touch context, as
+The fixed `dsgners`, `dsgners-case-presentation`, `dsgners-uiux-query-selection`, `behance` and `dprofile` labels are accepted from the existing first-touch context, as
 described in [ACQUISITION.md](ACQUISITION.md). The guide-submit extension adds only
 the two fixed CTA/path pairs above, without UTM fields, a new attribution rule,
 historical reclassification or a schema migration.

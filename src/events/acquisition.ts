@@ -7,6 +7,8 @@ export const ACQUISITION_SOURCES = [
   'referral',
   'campaign',
   'dsgners',
+  'dsgners-case-presentation',
+  'dsgners-uiux-query-selection',
   'behance',
   'dprofile',
 ] as const;
