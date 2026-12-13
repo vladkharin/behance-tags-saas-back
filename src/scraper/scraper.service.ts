@@ -28,6 +28,7 @@ import {
   searchProjectIds as parseSearchProjectIds,
 } from './behance-response';
 import { extractPublicGalleryDom, publicGalleryMetadata } from './public-gallery';
+import { observeNavigationFailure } from './navigation-diagnostics';
 import {
   normalizeImportOptions,
   normalizeNativeSelection,
@@ -265,16 +266,26 @@ export class ScraperService implements OnApplicationBootstrap {
 
   private async openSearchPage(page: Page) {
     let response: Awaited<ReturnType<Page['goto']>>;
+    const diagnostic = observeNavigationFailure(
+      page,
+      { stage: 'session' },
+      (entry) => this.logger.warn(JSON.stringify(entry)),
+    );
     try {
       response = await page.goto('https://www.behance.net/search/projects', {
         waitUntil: 'domcontentloaded',
         timeout: 30000,
       });
-    } catch {
+    } catch (error) {
+      diagnostic.exception(error);
       throw new BehanceProviderError('session', null, 'NETWORK_ERROR');
+    } finally {
+      diagnostic.dispose();
     }
     if (!response?.ok()) {
-      throw httpFailure('session', response?.status() ?? null);
+      const status = response?.status() ?? null;
+      diagnostic.httpFailure(response, status);
+      throw httpFailure('session', status);
     }
   }
 
@@ -308,15 +319,26 @@ export class ScraperService implements OnApplicationBootstrap {
 
   private async fetchPublicProjectMetadata(page: Page, url: string, behanceId: string) {
     let response: Awaited<ReturnType<Page['goto']>>;
+    const diagnostic = observeNavigationFailure(
+      page,
+      { stage: 'metadata', galleryId: behanceId },
+      (entry) => this.logger.warn(JSON.stringify(entry)),
+    );
     try {
       response = await page.goto(url, {
         waitUntil: 'domcontentloaded', timeout: 30000,
       });
-    } catch {
+    } catch (error) {
+      diagnostic.exception(error);
       throw new BehanceProviderError('metadata', null, 'NETWORK_ERROR');
+    } finally {
+      diagnostic.dispose();
     }
     const status = response?.status() ?? null;
-    if (!response?.ok()) throw httpFailure('metadata', status);
+    if (!response?.ok()) {
+      diagnostic.httpFailure(response, status);
+      throw httpFailure('metadata', status);
+    }
     try {
       await page.waitForSelector('[class*="ProjectInfo-sideBar-"] ul.js-project-tags[class*="ProjectInfo-projectTags-"]', { timeout: 10000 });
       const snapshot = await page.evaluate(extractPublicGalleryDom);
