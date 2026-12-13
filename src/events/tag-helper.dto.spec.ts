@@ -2,6 +2,7 @@ import { BadRequestException, ValidationPipe } from '@nestjs/common';
 import { EventsController, TagHelperDto } from './events.controller';
 import { EventsService } from './events.service';
 import { TAG_HELPER_PATH } from './tag-helper';
+import { ACQUISITION_SOURCES } from './acquisition';
 
 const pipe = new ValidationPipe({
   whitelist: true,
@@ -26,7 +27,7 @@ const transform = async (value: Record<string, unknown>) =>
 describe('Tag helper public DTO boundary', () => {
   it('accepts only fixed utility actions on the single guide with actual boolean flags', async () => {
     for (const action of ['prepare', 'copy'])
-      for (const source of ['dsgners', 'behance', 'dprofile'])
+      for (const source of ACQUISITION_SOURCES)
         for (const internal of [false, true]) {
           const dto = await transform({ ...payload, action, source, internal });
           expect(dto).toMatchObject({ ...payload, action, source, internal });

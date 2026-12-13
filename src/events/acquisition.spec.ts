@@ -50,6 +50,8 @@ describe('First-touch acquisition cohorts', () => {
   it.each([
     ['dsgners', 'robokassa-live'],
     ['dsgners', 'lava'],
+    ['dsgners-case-presentation', 'robokassa-live'],
+    ['dsgners-uiux-query-selection', 'robokassa-live'],
     ['behance', 'robokassa-live'],
     ['dprofile', 'robokassa-live'],
     ['dprofile', 'lava'],
@@ -116,7 +118,13 @@ describe('First-touch acquisition cohorts', () => {
       });
     },
   );
-  it.each(['dsgners', 'behance', 'dprofile'])(
+  it.each([
+    'dsgners',
+    'dsgners-case-presentation',
+    'dsgners-uiux-query-selection',
+    'behance',
+    'dprofile',
+  ])(
     'does not reattribute an existing google first touch to a later %s visit',
     (source) => {
       const result = summary(
