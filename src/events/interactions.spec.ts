@@ -64,6 +64,20 @@ const report = (
 ) => summarizeInteractions(events, users, internal, since, now);
 
 describe('Unique-browser CTA interactions', () => {
+  it('counts generator registrations once per browser and excludes internal traffic', () => {
+    const path = '/behance-tag-generator';
+    const cta = 'generator_register';
+    const clicks = [
+      click({ entityId: `${path}#${cta}` }),
+      click({ entityId: `${path}#${cta}`, createdAt: at(-9.5) }),
+    ];
+    const users = [account(afterRegistration)];
+    expect(report(clicks, users).rows).toMatchObject([
+      { path, cta, visitors: 1, registered: 1, firstScan: 1 },
+    ]);
+    expect(report(clicks, users, new Set([visitor])).rows).toEqual([]);
+  });
+
   it('joins demo own-project intent through verification and explicit project activation while retaining acquisition', () => {
     const accountWithScan = account(afterRegistration);
     const ownClick = click({

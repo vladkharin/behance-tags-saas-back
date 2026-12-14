@@ -31,8 +31,12 @@ existing request-address policy. It accepts:
 | guide_register | `/guides/<slug>` |
 | guide_demo | `/guides/<slug>` |
 | demo_register | `/demo` |
+| generator_register | `/behance-tag-generator` only |
 | guide_tags_project_submit | `/guides/kak-pravilno-podbirat-tegi-na-behance` only |
 | guide_stats_project_submit | `/guides/statistika-behance-i-pozicii-po-tegam` only |
+
+The generator records registration intent. Generated tags and inputs stay on the
+client. The original landing path may differ from the generator path.
 
 The two project-submit IDs represent submission of a client-validated, normalized
 Behance project link, not typing, a button click with invalid input, an anonymous

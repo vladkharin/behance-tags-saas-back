@@ -1,9 +1,66 @@
 import { validate } from 'class-validator';
 import { BadRequestException, ValidationPipe } from '@nestjs/common';
 import { RegisterDto } from '../auth/dto/auth.dto';
-import { CtaDto, VisitDto } from './events.controller';
+import { CtaDto, TagHelperDto, VisitDto } from './events.controller';
 import { ACQUISITION_SOURCES, validSource } from './acquisition';
 describe('Acquisition boundary DTOs', () => {
+  it('accepts only the exact generator path and strips tags and free text before attribution', async () => {
+    const pipe = new ValidationPipe({
+      whitelist: true,
+      transform: true,
+      forbidNonWhitelisted: false,
+      transformOptions: { enableImplicitConversion: true },
+    });
+    const path = '/behance-tag-generator';
+    const input = {
+      visitorId: '11111111-1111-4111-8111-111111111111',
+      path,
+      source: 'google',
+      landingPath: path,
+      cta: 'generator_register',
+      acquisitionSource: 'google',
+      acquisitionLandingPath: path,
+      email: 'reader@example.test',
+      password: 'password',
+      tags: ['private-tag'],
+      prompt: 'private-input',
+    };
+    for (const metatype of [VisitDto, CtaDto, RegisterDto]) {
+      const meta = { type: 'body' as const, metatype };
+      const dto: unknown = await pipe.transform({ ...input }, meta);
+      expect(dto).toMatchObject(
+        metatype === RegisterDto
+          ? { acquisitionLandingPath: path }
+          : { path, landingPath: path },
+      );
+      expect(dto).not.toHaveProperty('tags');
+      expect(dto).not.toHaveProperty('prompt');
+      const fields =
+        metatype === RegisterDto
+          ? ['acquisitionLandingPath']
+          : ['path', 'landingPath'];
+      for (const field of fields) {
+        for (const suffix of [
+          '/',
+          '/brand',
+          '?tags=brand',
+          '#tags',
+          '-other',
+        ]) {
+          await expect(
+            pipe.transform({ ...input, [field]: path + suffix }, meta),
+          ).rejects.toBeInstanceOf(BadRequestException);
+        }
+      }
+    }
+    await expect(
+      pipe.transform(
+        { ...input, action: 'prepare' },
+        { type: 'body', metatype: TagHelperDto },
+      ),
+    ).rejects.toBeInstanceOf(BadRequestException);
+  });
+
   it('accepts legacy clients and optional new client fields including campaign', async () => {
     expect(
       await validate(

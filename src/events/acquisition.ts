@@ -13,7 +13,7 @@ export const ACQUISITION_SOURCES = [
   'dprofile',
 ] as const;
 export const PUBLIC_LANDING_PATTERN =
-  /^\/(?:tags(?:\/[a-z0-9-]+)?|guides(?:\/[a-z0-9-]+)?|plans|help|demo|auth)?$/;
+  /^\/(?:tags(?:\/[a-z0-9-]+)?|guides(?:\/[a-z0-9-]+)?|plans|help|demo|auth|behance-tag-generator)?$/;
 export type AttributionKind =
   | 'observed-visit'
   | 'client-declared'

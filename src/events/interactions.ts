@@ -12,6 +12,7 @@ export const CTA_IDS = [
   'guide_register',
   'guide_demo',
   'demo_register',
+  'generator_register',
   'demo_project_submit',
   'guide_tags_project_submit',
   'guide_stats_project_submit',
@@ -26,6 +27,8 @@ export const isCtaId = (value: unknown): value is CtaId =>
 export function validCtaPlacement(path: unknown, cta: unknown): path is string {
   const cleanPath = cleanLanding(path);
   if (!cleanPath || !isCtaId(cta)) return false;
+  if (cta === 'generator_register')
+    return cleanPath === '/behance-tag-generator';
   if (cta in GUIDE_PROJECT_SUBMIT_PATHS)
     return (
       cleanPath ===
