@@ -31,6 +31,7 @@ describe('Public CTA production validation pipeline', () => {
       ['guide_register', '/guides/case'],
       ['guide_demo', '/guides/case'],
       ['demo_register', '/demo'],
+      ['generator_register', '/behance-tag-generator'],
       ['demo_project_submit', '/demo'],
       [
         'guide_tags_project_submit',

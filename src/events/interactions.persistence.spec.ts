@@ -5,7 +5,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../prisma/prisma.service';
 import { EventsService } from './events.service';
-import { GUIDE_PROJECT_SUBMIT_PATHS } from './interactions';
+import { CTA_IDS, GUIDE_PROJECT_SUBMIT_PATHS } from './interactions';
 type Insert = { data: Record<string, unknown>[]; skipDuplicates: boolean };
 const visitorId = '11111111-1111-4111-8111-111111111111';
 function setup() {
@@ -27,6 +27,47 @@ function setup() {
   return { service, productEvent };
 }
 describe('CTA persistence boundary', () => {
+  it('limits generator registration to its exact placement while retaining earlier landings', async () => {
+    const { service, productEvent } = setup();
+    const path = '/behance-tag-generator';
+    const cta = 'generator_register';
+    await service.cta(visitorId, path, 'google', cta, '/tags');
+    expect(productEvent.createMany.mock.calls[0][0]).toMatchObject({
+      data: [
+        {
+          name: 'CTA_CLICK',
+          entityId: `${path}#${cta}`,
+          landingPath: '/tags',
+          dedupeKey: `cta-v1:${visitorId}:${path}:${cta}`,
+        },
+      ],
+      skipDuplicates: true,
+    });
+    for (const other of [
+      '/',
+      '/tags',
+      '/guides/case',
+      '/demo',
+      '/auth',
+      path + '?tags=ui',
+    ]) {
+      await expect(
+        service.cta(visitorId, other, 'google', cta),
+      ).rejects.toBeInstanceOf(BadRequestException);
+    }
+    for (const other of [
+      ...CTA_IDS,
+      'generator_copy',
+      'generator_register:ui',
+    ]) {
+      if (other !== cta)
+        await expect(
+          service.cta(visitorId, path, 'google', other),
+        ).rejects.toBeInstanceOf(BadRequestException);
+    }
+    expect(productEvent.createMany).toHaveBeenCalledTimes(1);
+  });
+
   it('records the demo own-project submit as a fixed URL-free placement without widening source categories', async () => {
     const { service, productEvent } = setup();
     await service.cta(

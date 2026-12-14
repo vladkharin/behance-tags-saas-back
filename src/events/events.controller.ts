@@ -24,9 +24,7 @@ import { EventsService } from './events.service';
 export class VisitDto {
   @IsUUID() visitorId!: string;
   @MaxLength(200)
-  @Matches(
-    /^\/(?:tags(?:\/[a-z0-9-]+)?|guides(?:\/[a-z0-9-]+)?|plans|help|demo|auth)?$/,
-  )
+  @Matches(PUBLIC_LANDING_PATTERN)
   path!: string;
   @IsIn(ACQUISITION_SOURCES) source!: string;
   @IsOptional()

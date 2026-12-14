@@ -32,6 +32,42 @@ describe('Acquisition persistence boundaries', () => {
     );
     return { service, productEvent, transaction, tx };
   }
+  it('keeps the first observed generator visit through a later registration', async () => {
+    const { service, productEvent } = setup();
+    const path = '/behance-tag-generator';
+    await service.visit(visitorId, path, 'google', path);
+    const visit = productEvent.createMany.mock.calls[0][0].data[0];
+    expect(visit).toMatchObject({
+      name: 'PAGE_VISIT',
+      visitorId,
+      entityId: path,
+      landingPath: path,
+      attributionKind: 'observed-visit',
+    });
+    productEvent.findFirst.mockImplementation((query) =>
+      Promise.resolve(
+        (query as { where: { name?: string } }).where.name === 'PAGE_VISIT'
+          ? {
+              ...visit,
+              id: 'page',
+              createdAt: new Date(+user.createdAt - 1000),
+            }
+          : null,
+      ),
+    );
+    await service.registered(user, {
+      visitorId,
+      acquisitionSource: 'direct',
+      acquisitionLandingPath: '/auth',
+    });
+    expect(productEvent.createMany.mock.calls[1][0].data[0]).toMatchObject({
+      name: 'REGISTERED',
+      visitorId,
+      source: 'google',
+      landingPath: path,
+      attributionKind: 'observed-visit',
+    });
+  });
   it('keeps old visit packets legacy and records a separate new v2 observation', async () => {
     const { service, productEvent } = setup();
     await service.visit(visitorId, '/', 'direct');

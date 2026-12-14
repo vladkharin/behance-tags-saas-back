@@ -11,7 +11,7 @@ accounting revenue. Client-side source labels remain untrusted measurements.
 optional `landingPath` and boolean `internal`. Supported source labels are
 `direct`, `google`, `yandex`, `referral`, `campaign`, `dsgners`, `dsgners-case-presentation`, `dsgners-uiux-query-selection`, `behance`, `dprofile`. Paths are bounded to 200
 characters and the public `/`, `/tags[/slug]`, `/guides[/slug]`, `/plans`, `/help`,
-`/demo`, `/auth` routes; full URLs, queries, fragments and email characters are
+`/behance-tag-generator`, `/demo` and `/auth` routes. Full URLs, queries, fragments and email characters are
 rejected. No referrer URLs, UTM values, IPs, user agents, emails, passwords or OTPs
 are stored in ProductEvent metadata.
 
