@@ -120,37 +120,157 @@ describe('Traffic quality and tag generator in the admin report', () => {
       { ...visit(8), landingPath: null },
       action(8, 'GENERATED'),
     ]);
-    expect(result.caseTools).toEqual([
-      {
-        path: tool,
-        visitors: 2,
-        modes: [
-          { mode: 'custom', generated: 2, copied: 1, saved: 1, toTags: 1 },
-          { mode: 'example', generated: 1, copied: 0, saved: 1, toTags: 1 },
-        ],
-      },
-    ]);
+    expect(result.caseTools[0]).toEqual({
+      path: tool,
+      visitors: 2,
+      modes: [
+        {
+          mode: 'custom',
+          activeVisitors: 2,
+          generated: 2,
+          copied: 1,
+          saved: 1,
+          toTags: 1,
+          toDescription: 0,
+        },
+        {
+          mode: 'example',
+          activeVisitors: 2,
+          generated: 1,
+          copied: 0,
+          saved: 1,
+          toTags: 1,
+          toDescription: 0,
+        },
+      ],
+    });
+    expect(result.caseTools[1].visitors).toBe(0);
     expect(result.tagGenerator.totals).toMatchObject({
       visitors: 1,
       edited: 0,
       copied: 0,
     });
   });
-  it('keeps zeroes for published tools without inventing a title visitor', async () => {
-    const result = await report([]);
+  it('keeps handoffs separate from arrivals and counts external browsers uniquely per tool and mode', async () => {
+    const title = '/behance-title-generator';
+    const description = '/behance-description-generator';
+    const visit = (n: number, tool = description) => ({
+      ...page(n),
+      entityId: tool,
+      landingPath: title,
+    });
+    const action = (
+      n: number,
+      name: string,
+      tool = description,
+      mode = 'custom',
+    ) => ({
+      ...utility(n, 'CASE_TOOL_' + name),
+      entityId: tool + '#' + mode,
+      landingPath: title,
+    });
+    const download = (n: number) => action(n, 'DOWNLOAD_STARTED');
+    const result = await report([
+      visit(1, title),
+      action(1, 'TO_DESCRIPTION', title),
+      action(1, 'TO_DESCRIPTION', title),
+      visit(1),
+      visit(1),
+      action(1, 'GENERATED'),
+      download(1),
+      download(1),
+      action(1, 'COPIED'),
+      action(1, 'SAVED'),
+      action(1, 'TO_TAGS'),
+      action(1, 'GENERATED', description, 'example'),
+      action(1, 'DOWNLOAD_STARTED', description, 'example'),
+      visit(2, title),
+      action(2, 'TO_DESCRIPTION', title, 'example'),
+      download(2),
+      visit(3),
+      action(3, 'COPIED'),
+      action(3, 'COPIED'),
+      // Wrong-tool events cannot manufacture an active visitor.
+      visit(4),
+      action(4, 'TO_DESCRIPTION'),
+      visit(4, title),
+      action(4, 'DOWNLOAD_STARTED', title),
+      visit(5),
+      download(5),
+      { ...visit(5, title), isInternal: true },
+      { ...visit(6), trafficClass: 'bot' },
+      download(6),
+      visit(7),
+      { ...download(7), trafficClass: 'probe' },
+      { ...download(7), trafficClass: 'bot' },
+      { ...download(7), createdAt: at(-5) },
+      { ...download(7), landingPath: '/private' },
+    ]);
     expect(result.caseTools).toEqual([
       {
-        path: '/behance-title-generator',
-        visitors: 0,
+        path: title,
+        visitors: 3,
         modes: ['custom', 'example'].map((mode) => ({
           mode,
+          activeVisitors: 1,
           generated: 0,
           copied: 0,
           saved: 0,
           toTags: 0,
+          toDescription: 1,
         })),
       },
+      {
+        path: description,
+        visitors: 4,
+        modes: [
+          {
+            mode: 'custom',
+            activeVisitors: 2,
+            generated: 1,
+            copied: 2,
+            saved: 1,
+            toTags: 1,
+            downloadStarted: 1,
+          },
+          {
+            mode: 'example',
+            activeVisitors: 1,
+            generated: 1,
+            copied: 0,
+            saved: 0,
+            toTags: 0,
+            downloadStarted: 1,
+          },
+        ],
+      },
     ]);
+    expect(result.tagGenerator.totals.visitors).toBe(0);
+    expect(result.acquisition.totals.visitors).toBe(5);
+  });
+  it('keeps zeroes for published tools without inventing visitors', async () => {
+    const result = await report([]);
+    expect(result.caseTools).toEqual(
+      [
+        { path: '/behance-title-generator', extra: { toDescription: 0 } },
+        {
+          path: '/behance-description-generator',
+          extra: { downloadStarted: 0 },
+        },
+      ].map(({ path, extra }) => ({
+        path,
+        visitors: 0,
+        modes: ['custom', 'example'].map((mode) => ({
+          mode,
+          activeVisitors: 0,
+          generated: 0,
+          copied: 0,
+          saved: 0,
+          toTags: 0,
+          ...extra,
+        })),
+      })),
+    );
   });
 
   it('uses the same traffic filter for all public reports without erasing real signups', async () => {

@@ -10,6 +10,7 @@ import { CASE_TOOL_PATHS } from './case-tool';
 import { cleanLanding } from './acquisition';
 
 const path = '/behance-title-generator';
+const descriptions = '/behance-description-generator';
 const payload = {
   visitorId: '11111111-1111-4111-8111-111111111111',
   path,
@@ -56,90 +57,109 @@ describe('Case tool HTTP telemetry', () => {
   });
   afterAll(async () => app.close());
 
-  it('only accepts live tool paths as clean, exact public landing pages', async () => {
-    for (const published of CASE_TOOL_PATHS)
-      expect(cleanLanding(published)).toBe(published);
-    for (const suffix of [
-      '/',
-      '/draft',
-      '#custom',
-      '?draft=private',
-      '-copy',
-    ]) {
-      expect(cleanLanding(path + suffix)).toBeNull();
-    }
-    await request(server)
-      .post('/events/visit')
-      .set('User-Agent', 'Mozilla/5.0')
-      .send(payload)
-      .expect(201);
-    expect(productEvent.createMany.mock.calls[0][0].data[0]).toMatchObject({
-      name: 'PAGE_VISIT',
-      landingPath: path,
-      entityId: path,
-      source: payload.source,
-      attributionKind: 'observed-visit',
-      trafficClass: 'browser',
-    });
-  });
-  it('writes only allowlisted event data and isolates modes, actions and browser classes', async () => {
-    const send = (mode: string, action: string, ua = 'Mozilla/5.0') =>
+  it.each(CASE_TOOL_PATHS)(
+    'accepts %s as an exact public landing',
+    async (tool) => {
+      expect(cleanLanding(tool)).toBe(tool);
+      for (const suffix of [
+        '/',
+        '/draft',
+        '#custom',
+        '?draft=private',
+        '-copy',
+      ]) {
+        expect(cleanLanding(tool + suffix)).toBeNull();
+      }
+      await request(server)
+        .post('/events/visit')
+        .set('User-Agent', 'Mozilla/5.0')
+        .send({ ...payload, path: tool, landingPath: tool })
+        .expect(201);
+      expect(productEvent.createMany.mock.calls[0][0].data[0]).toMatchObject({
+        name: 'PAGE_VISIT',
+        landingPath: tool,
+        entityId: tool,
+        source: payload.source,
+        attributionKind: 'observed-visit',
+        trafficClass: 'browser',
+      });
+    },
+  );
+  it('writes only allowlisted event data and isolates tools, modes, actions and browser classes', async () => {
+    const send = (
+      tool: string,
+      mode: string,
+      action: string,
+      ua = 'Mozilla/5.0',
+    ) =>
       request(server)
         .post('/events/case-tool?mode=' + mode)
         .set('User-Agent', ua)
         .send({
           ...payload,
+          path: tool,
           action,
+          tags: ['private'],
+          filename: 'private.txt',
           description: 'private',
           title: 'private',
           mode: 'private',
           trafficClass: 'private',
         })
         .expect(201, { success: true });
-    const names = {
+    const common = {
       generate: 'CASE_TOOL_GENERATED',
       copy: 'CASE_TOOL_COPIED',
       save: 'CASE_TOOL_SAVED',
       to_tags: 'CASE_TOOL_TO_TAGS',
     };
-    for (const mode of ['custom', 'example']) {
-      for (const [action, name] of Object.entries(names)) {
-        await send(mode, action);
-        const row = productEvent.createMany.mock.calls.at(-1)![0];
-        expect(row.skipDuplicates).toBe(true);
-        expect(row.data[0]).toMatchObject({
-          name,
-          entityId: path + '#' + mode,
-          visitorId: payload.visitorId,
-          landingPath: path,
-          trafficClass: 'browser',
-          isInternal: false,
-          source: payload.source,
-          attributionKind: 'client-utility',
-        });
+    for (const tool of CASE_TOOL_PATHS) {
+      const names =
+        tool === path
+          ? { ...common, to_description: 'CASE_TOOL_TO_DESCRIPTION' }
+          : { ...common, download: 'CASE_TOOL_DOWNLOAD_STARTED' };
+      for (const mode of ['custom', 'example']) {
+        for (const [action, name] of Object.entries(names)) {
+          await send(tool, mode, action);
+          const row = productEvent.createMany.mock.calls.at(-1)![0];
+          expect(row.skipDuplicates).toBe(true);
+          expect(row.data[0]).toMatchObject({
+            name,
+            entityId: tool + '#' + mode,
+            visitorId: payload.visitorId,
+            landingPath: path,
+            trafficClass: 'browser',
+            isInternal: false,
+            source: payload.source,
+            attributionKind: 'client-utility',
+          });
+        }
       }
     }
-    await send('custom', 'generate');
-    await send('custom', 'generate', 'Googlebot/1.0');
+    await send(path, 'custom', 'generate');
+    await send(descriptions, 'custom', 'download', 'Googlebot/1.0');
     const rows = productEvent.createMany.mock.calls.map(
       ([insert]) => insert.data[0],
     );
-    expect(new Set(rows.map((r) => r.dedupeKey)).size).toBe(9);
-    expect(rows[0].dedupeKey).toBe(rows[8].dedupeKey);
-    expect(rows[9].trafficClass).toBe('bot');
+    expect(new Set(rows.map((r) => r.dedupeKey)).size).toBe(21);
+    expect(rows[0].dedupeKey).toBe(rows.at(-2)?.dedupeKey);
+    expect(rows.at(-1)?.trafficClass).toBe('bot');
     expect(JSON.stringify(rows)).not.toContain('private');
   });
-  it('marks existing visitors internal even if a duplicate action was sent', async () => {
-    productEvent.createMany.mockResolvedValueOnce({ count: 0 });
-    await request(server)
-      .post('/events/case-tool?mode=example')
-      .send({ ...payload, internal: true })
-      .expect(201);
-    expect(productEvent.updateMany).toHaveBeenCalledWith({
-      where: { visitorId: payload.visitorId },
-      data: { isInternal: true },
-    });
-  });
+  it.each(CASE_TOOL_PATHS)(
+    'marks %s visitors internal even on a duplicate action',
+    async (tool) => {
+      productEvent.createMany.mockResolvedValueOnce({ count: 0 });
+      await request(server)
+        .post('/events/case-tool?mode=example')
+        .send({ ...payload, path: tool, internal: true })
+        .expect(201);
+      expect(productEvent.updateMany).toHaveBeenCalledWith({
+        where: { visitorId: payload.visitorId },
+        data: { isInternal: true },
+      });
+    },
+  );
   it.each([
     '',
     '?mode=',
@@ -160,6 +180,10 @@ describe('Case tool HTTP telemetry', () => {
   );
   it.each([
     { path: '/behance-tag-generator' },
+    { path, action: 'download' },
+    { path: descriptions, action: 'to_description' },
+    { path: descriptions, action: 'download?text=private' },
+    { path: descriptions + '#draft', action: 'download' },
     { path: path + '?text=private' },
     { source: 'behance-lookbook-extra' },
     { action: undefined },
