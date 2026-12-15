@@ -325,9 +325,102 @@ describe('Traffic quality and tag generator in the admin report', () => {
     });
     expect(result.caseTools[1].modes[0].activeVisitors).toBe(0);
   });
+  it('scopes audit actions to an observed audit visit even when the same browser checked a cover', async () => {
+    const audit = '/behance-project-audit';
+    const cover = '/behance-cover-checker';
+    const visit = (n: number, tool = audit) => ({
+      ...page(n),
+      entityId: tool,
+      landingPath: cover,
+    });
+    const action = (
+      n: number,
+      name: string,
+      mode = 'custom',
+      tool = audit,
+    ) => ({
+      ...utility(n, 'CASE_TOOL_' + name),
+      entityId: tool + '#' + mode,
+      landingPath: cover,
+    });
+    const result = await report([
+      visit(1, cover),
+      action(1, 'CHECKED', 'custom', cover),
+      action(1, 'DOWNLOAD_STARTED', 'example', cover),
+      visit(1),
+      visit(1),
+      action(1, 'CHECKED'),
+      action(1, 'CHECKED'),
+      action(1, 'RECHECKED'),
+      action(1, 'RECHECKED'),
+      action(1, 'COPIED'),
+      action(1, 'CHECKED', 'example'),
+      action(1, 'COPIED', 'example'),
+      visit(2),
+      action(2, 'CHECKED'),
+      action(2, 'DOWNLOAD_STARTED'),
+      action(2, 'DOWNLOAD_STARTED'),
+      visit(3, cover),
+      action(3, 'CHECKED'),
+      visit(4),
+      action(4, 'CHECKED'),
+      { ...visit(4, cover), isInternal: true },
+      { ...visit(5), trafficClass: 'bot' },
+      action(5, 'CHECKED'),
+      visit(6),
+      { ...action(6, 'COPIED'), trafficClass: 'bot' },
+      { ...action(6, 'DOWNLOAD_STARTED'), trafficClass: 'probe' },
+      { ...action(6, 'CHECKED'), createdAt: at(-4) },
+      action(6, 'SAVED'),
+      action(6, 'GENERATED'),
+      action(6, 'CHECKED', 'unknown'),
+    ]);
+    expect(result.caseTools.find((item) => item.path === audit)).toEqual({
+      path: audit,
+      visitors: 3,
+      modes: [
+        {
+          mode: 'custom',
+          activeVisitors: 2,
+          checked: 2,
+          rechecked: 1,
+          copied: 1,
+          downloadStarted: 1,
+        },
+        {
+          mode: 'example',
+          activeVisitors: 1,
+          checked: 1,
+          rechecked: 0,
+          copied: 1,
+          downloadStarted: 0,
+        },
+      ],
+    });
+    expect(result.caseTools.find((item) => item.path === cover)).toMatchObject({
+      visitors: 2,
+      modes: [
+        {
+          mode: 'custom',
+          checked: 1,
+          rechecked: 0,
+          copied: 0,
+          downloadStarted: 0,
+        },
+        {
+          mode: 'example',
+          checked: 0,
+          rechecked: 0,
+          copied: 0,
+          downloadStarted: 1,
+        },
+      ],
+    });
+    expect(result.acquisition.totals.visitors).toBe(4);
+  });
   it('keeps zeroes for published tools without inventing visitors', async () => {
     const result = await report([]);
-    expect(result.caseTools).toHaveLength(3);
+    expect(result.caseTools).toHaveLength(4);
     expect(result.caseTools.slice(0, 2)).toEqual(
       [
         { path: '/behance-title-generator', extra: { toDescription: 0 } },
@@ -349,18 +442,20 @@ describe('Traffic quality and tag generator in the admin report', () => {
         })),
       })),
     );
-    expect(result.caseTools[2]).toEqual({
-      path: '/behance-cover-checker',
-      visitors: 0,
-      modes: ['custom', 'example'].map((mode) => ({
-        mode,
-        activeVisitors: 0,
-        checked: 0,
-        rechecked: 0,
-        copied: 0,
-        downloadStarted: 0,
+    expect(result.caseTools.slice(2)).toEqual(
+      ['/behance-cover-checker', '/behance-project-audit'].map((path) => ({
+        path,
+        visitors: 0,
+        modes: ['custom', 'example'].map((mode) => ({
+          mode,
+          activeVisitors: 0,
+          checked: 0,
+          rechecked: 0,
+          copied: 0,
+          downloadStarted: 0,
+        })),
       })),
-    });
+    );
   });
 
   it('uses the same traffic filter for all public reports without erasing real signups', async () => {

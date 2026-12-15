@@ -9,10 +9,12 @@ import {
 const TITLE_PATH = '/behance-title-generator';
 const DESCRIPTION_PATH = '/behance-description-generator';
 const COVER_PATH = '/behance-cover-checker';
+const AUDIT_PATH = '/behance-project-audit';
 export const CASE_TOOL_PATHS = [
   TITLE_PATH,
   DESCRIPTION_PATH,
   COVER_PATH,
+  AUDIT_PATH,
 ] as const;
 export type CaseToolPath = (typeof CASE_TOOL_PATHS)[number];
 export const CASE_TOOL_MODES = ['custom', 'example'] as const;
@@ -32,10 +34,12 @@ export const CASE_TOOL_ACTIONS = Object.keys(
   CASE_TOOL_EVENTS,
 ) as CaseToolAction[];
 const commonActions = ['generate', 'copy', 'save', 'to_tags'] as const;
+const checkActions = ['check', 'recheck', 'download', 'copy'] as const;
 const actionsByPath: Record<CaseToolPath, readonly CaseToolAction[]> = {
   [TITLE_PATH]: [...commonActions, 'to_description'],
   [DESCRIPTION_PATH]: [...commonActions, 'download'],
-  [COVER_PATH]: ['check', 'recheck', 'download', 'copy'],
+  [COVER_PATH]: checkActions,
+  [AUDIT_PATH]: checkActions,
 };
 const reportFields = {
   generate: 'generated',

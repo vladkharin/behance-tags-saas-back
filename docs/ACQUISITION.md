@@ -12,7 +12,8 @@ optional `landingPath` and boolean `internal`. Supported source labels are
 `direct`, `google`, `yandex`, `referral`, `campaign`, `dsgners`, `dsgners-case-presentation`, `dsgners-uiux-query-selection`, `dsgners-coffee-tags`, `behance`, `dprofile`, `dsgners-lookbook`, `dprofile-lookbook`, `behance-lookbook` and `cyrillicdesign-lookbook`. Paths are bounded to 200
 characters and the public `/`, `/tags[/slug]`, `/guides[/slug]`, `/plans`, `/help`,
 `/behance-tag-generator`, `/behance-title-generator`, `/behance-description-generator`,
-`/behance-cover-checker`, `/demo` and `/auth` routes. Full URLs, queries, fragments and email characters are
+`/behance-cover-checker`, `/behance-project-audit`, `/demo` and `/auth` routes.
+Full URLs, queries, fragments and email characters are
 rejected. No referrer URLs, UTM values, IPs, user agents, emails, passwords or OTPs
 are stored in ProductEvent metadata.
 
@@ -167,21 +168,22 @@ both this click and an observed picker visit after the guide. The two requests
 can arrive in either order. The share is opened / visitors, undefined at zero.
 These are associations within a browser, with no causal guarantee.
 
-## Behance titles, descriptions and covers
+## Behance titles, descriptions, covers and project audits
 
 `POST /events/case-tool?mode=custom` records work on a visitor's project.
 Use `?mode=example` for a sample. Exactly one of these modes is required.
 The body contains the visit fields and one fixed action. The service stores
 the tool's public route and mode as `entityId = path#mode`. Project fields,
 generated text, tags, file names and clipboard contents stay in the browser.
-Cover telemetry excludes image data, dimensions, crop coordinates, file
-metadata, analysis results and report text. Use the same fixed fields for
-all tools. The server validates each action against the supplied route.
+Cover and audit telemetry excludes image data, dimensions, crop coordinates,
+file metadata, project answers, analysis results, recommendations and report
+text. Use the same fixed fields for all tools. The server validates each
+action against the supplied route.
 
 | Action | Accepted on | Report field | What the client observed |
 | --- | --- | --- | --- |
 | `generate` | Titles and descriptions | `generated` | A result was produced |
-| `copy` | All three | `copied` | The browser confirmed copying a title, description or text report |
+| `copy` | All four | `copied` | The browser confirmed copying a title, description or text report |
 | `save` | Titles and descriptions | `saved` | A browser draft was saved |
 | `to_tags` | Titles and descriptions | `toTags` | A visitor chose to transfer the result to the tag picker |
 | `to_description` | `/behance-title-generator` | `toDescription` | A visitor chose to transfer a title to the description tool |
@@ -189,9 +191,14 @@ all tools. The server validates each action against the supplied route.
 | `check` | `/behance-cover-checker` | `checked` | Initial analysis finished and results are ready |
 | `recheck` | `/behance-cover-checker` | `rechecked` | Another analysis finished |
 | `download` | `/behance-cover-checker` | `downloadStarted` | A PNG download started |
+| `check` | `/behance-project-audit` | `checked` | The first audit report is ready |
+| `recheck` | `/behance-project-audit` | `rechecked` | A repeat audit finished |
+| `download` | `/behance-project-audit` | `downloadStarted` | A report download started |
 
 Both transfers record a choice on the originating page. A destination visit
-requires its own `PAGE_VISIT`. The client cannot verify a final file save.
+requires its own `PAGE_VISIT`. Checking a cover does not count as a project
+audit, even if the visitor also opens the audit page. The client cannot
+verify a final file save.
 
 In `GET /admin/funnel`, each `caseTools` entry contains a `path`, distinct
 `visitors` to that page and two `modes` rows. Each row has a `mode`, the
