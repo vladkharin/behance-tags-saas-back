@@ -90,6 +90,7 @@ describe('Tag helper public DTO boundary', () => {
       'prepare',
       '/',
       false,
+      'unknown',
     );
     expect(JSON.stringify(tagHelper.mock.calls)).not.toContain('private');
   });

@@ -18,7 +18,7 @@ existing request-address policy. It accepts:
 
 - `visitorId`: client UUID, with the same validation as visits;
 - `path`: current allowlisted public path, max 200 characters;
-- `source`: `direct`, `google`, `yandex`, `referral`, `campaign`, `dsgners`, `dsgners-case-presentation`, `dsgners-uiux-query-selection`, `behance` or `dprofile` from the saved
+- `source`: `direct`, `google`, `yandex`, `referral`, `campaign`, `dsgners`, `dsgners-case-presentation`, `dsgners-uiux-query-selection`, `dsgners-coffee-tags`, `behance` or `dprofile` from the saved
   first-touch context;
 - optional `landingPath`: the saved first-touch public path, with the same bounds;
 - optional boolean `internal`;
@@ -32,6 +32,7 @@ existing request-address policy. It accepts:
 | guide_demo | `/guides/<slug>` |
 | demo_register | `/demo` |
 | generator_register | `/behance-tag-generator` only |
+| guide_tags_generator | `/guides/kak-pravilno-podbirat-tegi-na-behance` only |
 | guide_tags_project_submit | `/guides/kak-pravilno-podbirat-tegi-na-behance` only |
 | guide_stats_project_submit | `/guides/statistika-behance-i-pozicii-po-tegam` only |
 
@@ -58,7 +59,7 @@ rejected instead of undergoing the global pipe's implicit Boolean conversion.
 The server constructs `ProductEvent.name = CTA_CLICK` and
 `entityId = <path>#<cta>`, using only validated parts. It stores the existing
 source/landing fields with `attributionKind = client-click` and dedupes with
-`cta-v1:<visitorId>:<path>:<cta>`. Repeated requests for that combination do not
+`public-v3:<trafficClass>:CTA_CLICK:client-click:<visitorId>:<path>#<cta>`. Repeated requests for that combination do not
 increase a click counter or replace the original event's source/time/landing.
 The measure is unique recorded browser identifiers per placement/CTA, not total
 clicks. The client already renews first-touch identifiers after 30 days; backend
@@ -71,7 +72,7 @@ as the visit opt-out already does. Flags are sticky. Internal insert/mark failur
 return HTTP 503 rather than falsely acknowledging persistence. Ordinary telemetry
 failures remain best-effort and must not interrupt navigation or signup.
 
-The fixed `dsgners`, `dsgners-case-presentation`, `dsgners-uiux-query-selection`, `behance` and `dprofile` labels are accepted from the existing first-touch context, as
+The fixed `dsgners`, `dsgners-case-presentation`, `dsgners-uiux-query-selection`, `dsgners-coffee-tags`, `behance` and `dprofile` labels are accepted from the existing first-touch context, as
 described in [ACQUISITION.md](ACQUISITION.md). The guide-submit extension adds only
 the two fixed CTA/path pairs above, without UTM fields, a new attribution rule,
 historical reclassification or a schema migration.

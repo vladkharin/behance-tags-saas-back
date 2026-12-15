@@ -13,6 +13,7 @@ export const CTA_IDS = [
   'guide_demo',
   'demo_register',
   'generator_register',
+  'guide_tags_generator',
   'demo_project_submit',
   'guide_tags_project_submit',
   'guide_stats_project_submit',
@@ -29,6 +30,8 @@ export function validCtaPlacement(path: unknown, cta: unknown): path is string {
   if (!cleanPath || !isCtaId(cta)) return false;
   if (cta === 'generator_register')
     return cleanPath === '/behance-tag-generator';
+  if (cta === 'guide_tags_generator')
+    return cleanPath === GUIDE_PROJECT_SUBMIT_PATHS.guide_tags_project_submit;
   if (cta in GUIDE_PROJECT_SUBMIT_PATHS)
     return (
       cleanPath ===
@@ -246,9 +249,9 @@ export function summarizeInteractions(
     since,
     until: now,
     trackingSince:
-      [...firstClicks.values()].sort(
-        (a, b) => a.event.createdAt.getTime() - b.event.createdAt.getTime(),
-      )[0]?.event.createdAt || null,
+      [...firstClicks.values()].find(
+        ({ visitorId }) => !excluded.has(visitorId),
+      )?.event.createdAt ?? null,
     rows: [...rows.values()].sort(
       (a, b) =>
         b.visitors - a.visitors ||

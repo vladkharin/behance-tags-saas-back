@@ -19,6 +19,7 @@ describe('Read-only admin tag helper projection', () => {
       createdAt: at(-8),
       source: 'google',
       landingPath: '/',
+      trafficClass: 'browser',
       attributionKind: 'observed-visit',
     }));
     const users = registrations.map((registration, index) => ({
@@ -36,6 +37,7 @@ describe('Read-only admin tag helper projection', () => {
       source: 'google',
       entityId: '/',
       landingPath: '/',
+      trafficClass: 'browser',
       attributionKind: 'observed-visit',
     }));
     const utility = ids.flatMap((visitorId) =>
@@ -46,6 +48,7 @@ describe('Read-only admin tag helper projection', () => {
         createdAt: at(-9),
         source: 'google',
         landingPath: '/',
+        trafficClass: 'browser',
         attributionKind: 'client-utility',
       })),
     );
@@ -63,6 +66,7 @@ describe('Read-only admin tag helper projection', () => {
           createdAt: at(-9.5),
           source: 'google',
           landingPath: '/',
+          trafficClass: 'browser',
           attributionKind: 'client-click',
         },
       ]),

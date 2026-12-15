@@ -6,7 +6,20 @@ import {
   TAG_HELPER_PATH,
   type TagHelperAction,
 } from './tag-helper';
-import { Body, Controller, Get, Post, UseGuards } from '@nestjs/common';
+import {
+  TAG_GENERATOR_ACTIONS,
+  TAG_GENERATOR_PATH,
+  type TagGeneratorAction,
+} from './tag-generator';
+import { classifyTraffic } from './traffic';
+import {
+  Body,
+  Controller,
+  Get,
+  Headers,
+  Post,
+  UseGuards,
+} from '@nestjs/common';
 import {
   IsUUID,
   IsIn,
@@ -32,11 +45,7 @@ export class VisitDto {
   @MaxLength(200)
   @Matches(PUBLIC_LANDING_PATTERN)
   landingPath?: string;
-  @IsOptional() @IsBoolean() internal?: boolean;
-}
-export class CtaDto extends VisitDto {
-  // The global pipe enables implicit conversion: Boolean('false') is true.
-  // Preserve the submitted type only for this CTA flag before IsBoolean runs.
+  // Preserve the submitted type. Implicit conversion turns 'false' into true.
   @Transform(
     (params: TransformFnParams): unknown =>
       (params.obj as { internal?: unknown }).internal,
@@ -44,22 +53,18 @@ export class CtaDto extends VisitDto {
   )
   @IsOptional()
   @IsBoolean()
-  declare internal?: boolean;
-
+  internal?: boolean;
+}
+export class CtaDto extends VisitDto {
   @IsIn(CTA_IDS) cta!: CtaId;
 }
 export class TagHelperDto extends VisitDto {
   @IsIn([TAG_HELPER_PATH]) declare path: string;
   @IsIn(TAG_HELPER_ACTIONS) action!: TagHelperAction;
-  // Keep the submitted boolean type despite the global implicit conversion.
-  @Transform(
-    (params: TransformFnParams): unknown =>
-      (params.obj as { internal?: unknown }).internal,
-    { toClassOnly: true },
-  )
-  @IsOptional()
-  @IsBoolean()
-  declare internal?: boolean;
+}
+export class TagGeneratorDto extends VisitDto {
+  @IsIn([TAG_GENERATOR_PATH]) declare path: string;
+  @IsIn(TAG_GENERATOR_ACTIONS) action!: TagGeneratorAction;
 }
 class ReportViewedDto {
   @IsUUID() projectId!: string;
@@ -69,18 +74,19 @@ export class EventsController {
   constructor(private events: EventsService) {}
   @Post('events/visit')
   @Throttle({ default: { limit: 20, ttl: 60000 } })
-  visit(@Body() dto: VisitDto) {
+  visit(@Body() dto: VisitDto, @Headers('user-agent') userAgent?: string) {
     return this.events.visit(
       dto.visitorId,
       dto.path,
       dto.source,
       dto.landingPath,
       dto.internal,
+      classifyTraffic(userAgent),
     );
   }
   @Post('events/cta')
   @Throttle({ default: { limit: 20, ttl: 60000 } })
-  cta(@Body() dto: CtaDto) {
+  cta(@Body() dto: CtaDto, @Headers('user-agent') userAgent?: string) {
     return this.events.cta(
       dto.visitorId,
       dto.path,
@@ -88,11 +94,15 @@ export class EventsController {
       dto.cta,
       dto.landingPath,
       dto.internal,
+      classifyTraffic(userAgent),
     );
   }
   @Post('events/tag-helper')
   @Throttle({ default: { limit: 20, ttl: 60000 } })
-  tagHelper(@Body() dto: TagHelperDto) {
+  tagHelper(
+    @Body() dto: TagHelperDto,
+    @Headers('user-agent') userAgent?: string,
+  ) {
     return this.events.tagHelper(
       dto.visitorId,
       dto.path,
@@ -100,6 +110,23 @@ export class EventsController {
       dto.action,
       dto.landingPath,
       dto.internal,
+      classifyTraffic(userAgent),
+    );
+  }
+  @Post('events/tag-generator')
+  @Throttle({ default: { limit: 20, ttl: 60000 } })
+  tagGenerator(
+    @Body() dto: TagGeneratorDto,
+    @Headers('user-agent') userAgent?: string,
+  ) {
+    return this.events.tagGenerator(
+      dto.visitorId,
+      dto.path,
+      dto.source,
+      dto.action,
+      dto.landingPath,
+      dto.internal,
+      classifyTraffic(userAgent),
     );
   }
   @Post('events/report-viewed')
