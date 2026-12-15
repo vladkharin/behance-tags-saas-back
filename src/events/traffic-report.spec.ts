@@ -325,28 +325,26 @@ describe('Traffic quality and tag generator in the admin report', () => {
     });
     expect(result.caseTools[1].modes[0].activeVisitors).toBe(0);
   });
-  it('scopes audit actions to an observed audit visit even when the same browser checked a cover', async () => {
-    const audit = '/behance-project-audit';
-    const cover = '/behance-cover-checker';
-    const visit = (n: number, tool = audit) => ({
+  async function checkScopedActions(target: string, origin: string) {
+    const visit = (n: number, tool = target) => ({
       ...page(n),
       entityId: tool,
-      landingPath: cover,
+      landingPath: origin,
     });
     const action = (
       n: number,
       name: string,
       mode = 'custom',
-      tool = audit,
+      tool = target,
     ) => ({
       ...utility(n, 'CASE_TOOL_' + name),
       entityId: tool + '#' + mode,
-      landingPath: cover,
+      landingPath: origin,
     });
     const result = await report([
-      visit(1, cover),
-      action(1, 'CHECKED', 'custom', cover),
-      action(1, 'DOWNLOAD_STARTED', 'example', cover),
+      visit(1, origin),
+      action(1, 'CHECKED', 'custom', origin),
+      action(1, 'DOWNLOAD_STARTED', 'example', origin),
       visit(1),
       visit(1),
       action(1, 'CHECKED'),
@@ -360,11 +358,11 @@ describe('Traffic quality and tag generator in the admin report', () => {
       action(2, 'CHECKED'),
       action(2, 'DOWNLOAD_STARTED'),
       action(2, 'DOWNLOAD_STARTED'),
-      visit(3, cover),
+      visit(3, origin),
       action(3, 'CHECKED'),
       visit(4),
       action(4, 'CHECKED'),
-      { ...visit(4, cover), isInternal: true },
+      { ...visit(4, origin), isInternal: true },
       { ...visit(5), trafficClass: 'bot' },
       action(5, 'CHECKED'),
       visit(6),
@@ -375,8 +373,8 @@ describe('Traffic quality and tag generator in the admin report', () => {
       action(6, 'GENERATED'),
       action(6, 'CHECKED', 'unknown'),
     ]);
-    expect(result.caseTools.find((item) => item.path === audit)).toEqual({
-      path: audit,
+    expect(result.caseTools.find((item) => item.path === target)).toEqual({
+      path: target,
       visitors: 3,
       modes: [
         {
@@ -397,30 +395,41 @@ describe('Traffic quality and tag generator in the admin report', () => {
         },
       ],
     });
-    expect(result.caseTools.find((item) => item.path === cover)).toMatchObject({
-      visitors: 2,
-      modes: [
-        {
-          mode: 'custom',
-          checked: 1,
-          rechecked: 0,
-          copied: 0,
-          downloadStarted: 0,
-        },
-        {
-          mode: 'example',
-          checked: 0,
-          rechecked: 0,
-          copied: 0,
-          downloadStarted: 1,
-        },
-      ],
-    });
+    expect(result.caseTools.find((item) => item.path === origin)).toMatchObject(
+      {
+        visitors: 2,
+        modes: [
+          {
+            mode: 'custom',
+            checked: 1,
+            rechecked: 0,
+            copied: 0,
+            downloadStarted: 0,
+          },
+          {
+            mode: 'example',
+            checked: 0,
+            rechecked: 0,
+            copied: 0,
+            downloadStarted: 1,
+          },
+        ],
+      },
+    );
     expect(result.acquisition.totals.visitors).toBe(4);
-  });
+  }
+  it.each([
+    ['/behance-project-audit', '/behance-cover-checker'],
+    ['/behance-competitor-analysis', '/behance-project-audit'],
+    ['/behance-cover-checker', '/behance-competitor-analysis'],
+  ])(
+    'counts actions on %s separately from visits and actions on %s',
+    checkScopedActions,
+  );
+
   it('keeps zeroes for published tools without inventing visitors', async () => {
     const result = await report([]);
-    expect(result.caseTools).toHaveLength(4);
+    expect(result.caseTools).toHaveLength(5);
     expect(result.caseTools.slice(0, 2)).toEqual(
       [
         { path: '/behance-title-generator', extra: { toDescription: 0 } },
@@ -443,7 +452,11 @@ describe('Traffic quality and tag generator in the admin report', () => {
       })),
     );
     expect(result.caseTools.slice(2)).toEqual(
-      ['/behance-cover-checker', '/behance-project-audit'].map((path) => ({
+      [
+        '/behance-cover-checker',
+        '/behance-project-audit',
+        '/behance-competitor-analysis',
+      ].map((path) => ({
         path,
         visitors: 0,
         modes: ['custom', 'example'].map((mode) => ({

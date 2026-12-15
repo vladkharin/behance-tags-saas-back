@@ -13,6 +13,7 @@ const path = '/behance-title-generator';
 const descriptions = '/behance-description-generator';
 const covers = '/behance-cover-checker';
 const audit = '/behance-project-audit';
+const competitors = '/behance-competitor-analysis';
 const payload = {
   visitorId: '11111111-1111-4111-8111-111111111111',
   path,
@@ -108,6 +109,9 @@ describe('Case tool HTTP telemetry', () => {
           height: 54321,
           crop: { x: 87, y: 33 },
           project: { title: 'private', sections: ['private'] },
+          url: 'https://www.behance.net/gallery/123/private',
+          date: '2026-12-01',
+          competitors: [{ title: 'private', date: '2026-11-17', views: 999 }],
           photo: 'data:image/jpeg;base64,private',
           score: 42,
           advice: ['private'],
@@ -135,6 +139,7 @@ describe('Case tool HTTP telemetry', () => {
       [descriptions]: { ...common, download: 'CASE_TOOL_DOWNLOAD_STARTED' },
       [covers]: checks,
       [audit]: checks,
+      [competitors]: checks,
     };
     for (const tool of CASE_TOOL_PATHS) {
       const names = actions[tool];
@@ -162,7 +167,7 @@ describe('Case tool HTTP telemetry', () => {
     const rows = productEvent.createMany.mock.calls.map(
       ([insert]) => insert.data[0],
     );
-    expect(new Set(rows.map((r) => r.dedupeKey)).size).toBe(37);
+    expect(new Set(rows.map((r) => r.dedupeKey)).size).toBe(45);
     expect(rows[0].dedupeKey).toBe(rows.at(-2)?.dedupeKey);
     expect(rows.at(-1)?.trafficClass).toBe('bot');
     expect(JSON.stringify(rows)).not.toContain('private');
@@ -220,6 +225,18 @@ describe('Case tool HTTP telemetry', () => {
     { path: audit, action: 'check?project=private' },
     { path: audit + '?title=private', action: 'check' },
     { path: audit, action: 'copy', landingPath: audit + '#private' },
+    { path: competitors, action: 'generate' },
+    { path: competitors, action: 'save' },
+    { path: competitors, action: 'to_tags' },
+    { path: competitors, action: 'to_description' },
+    { path: competitors, action: 'to_monitoring' },
+    { path: competitors, action: 'check?date=2026-12-01' },
+    { path: competitors + '?url=private', action: 'check' },
+    {
+      path: competitors,
+      action: 'check',
+      landingPath: competitors + '#private',
+    },
     { path: descriptions, action: 'download?text=private' },
     { path: descriptions + '#draft', action: 'download' },
     { path: path + '?text=private' },
