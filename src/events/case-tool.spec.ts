@@ -11,6 +11,7 @@ import { cleanLanding } from './acquisition';
 
 const path = '/behance-title-generator';
 const descriptions = '/behance-description-generator';
+const covers = '/behance-cover-checker';
 const payload = {
   visitorId: '11111111-1111-4111-8111-111111111111',
   path,
@@ -101,6 +102,11 @@ describe('Case tool HTTP telemetry', () => {
           action,
           tags: ['private'],
           filename: 'private.txt',
+          image: 'data:image/png;base64,private',
+          width: 87654,
+          height: 54321,
+          crop: { x: 87, y: 33 },
+          report: 'private',
           description: 'private',
           title: 'private',
           mode: 'private',
@@ -113,18 +119,26 @@ describe('Case tool HTTP telemetry', () => {
       save: 'CASE_TOOL_SAVED',
       to_tags: 'CASE_TOOL_TO_TAGS',
     };
+    const actions = {
+      [path]: { ...common, to_description: 'CASE_TOOL_TO_DESCRIPTION' },
+      [descriptions]: { ...common, download: 'CASE_TOOL_DOWNLOAD_STARTED' },
+      [covers]: {
+        check: 'CASE_TOOL_CHECKED',
+        recheck: 'CASE_TOOL_RECHECKED',
+        download: 'CASE_TOOL_DOWNLOAD_STARTED',
+        copy: 'CASE_TOOL_COPIED',
+      },
+    };
     for (const tool of CASE_TOOL_PATHS) {
-      const names =
-        tool === path
-          ? { ...common, to_description: 'CASE_TOOL_TO_DESCRIPTION' }
-          : { ...common, download: 'CASE_TOOL_DOWNLOAD_STARTED' };
+      const names = actions[tool];
       for (const mode of ['custom', 'example']) {
         for (const [action, name] of Object.entries(names)) {
           await send(tool, mode, action);
           const row = productEvent.createMany.mock.calls.at(-1)![0];
           expect(row.skipDuplicates).toBe(true);
-          expect(row.data[0]).toMatchObject({
+          expect(row.data[0]).toEqual({
             name,
+            dedupeKey: `public-v3:browser:${name}:client-utility:${payload.visitorId}:${tool}#${mode}`,
             entityId: tool + '#' + mode,
             visitorId: payload.visitorId,
             landingPath: path,
@@ -137,11 +151,11 @@ describe('Case tool HTTP telemetry', () => {
       }
     }
     await send(path, 'custom', 'generate');
-    await send(descriptions, 'custom', 'download', 'Googlebot/1.0');
+    await send(covers, 'custom', 'check', 'Googlebot/1.0');
     const rows = productEvent.createMany.mock.calls.map(
       ([insert]) => insert.data[0],
     );
-    expect(new Set(rows.map((r) => r.dedupeKey)).size).toBe(21);
+    expect(new Set(rows.map((r) => r.dedupeKey)).size).toBe(29);
     expect(rows[0].dedupeKey).toBe(rows.at(-2)?.dedupeKey);
     expect(rows.at(-1)?.trafficClass).toBe('bot');
     expect(JSON.stringify(rows)).not.toContain('private');
@@ -152,7 +166,7 @@ describe('Case tool HTTP telemetry', () => {
       productEvent.createMany.mockResolvedValueOnce({ count: 0 });
       await request(server)
         .post('/events/case-tool?mode=example')
-        .send({ ...payload, path: tool, internal: true })
+        .send({ ...payload, path: tool, action: 'copy', internal: true })
         .expect(201);
       expect(productEvent.updateMany).toHaveBeenCalledWith({
         where: { visitorId: payload.visitorId },
@@ -182,6 +196,16 @@ describe('Case tool HTTP telemetry', () => {
     { path: '/behance-tag-generator' },
     { path, action: 'download' },
     { path: descriptions, action: 'to_description' },
+    { path, action: 'check' },
+    { path, action: 'recheck' },
+    { path: descriptions, action: 'check' },
+    { path: descriptions, action: 'recheck' },
+    { path: covers, action: 'generate' },
+    { path: covers, action: 'save' },
+    { path: covers, action: 'to_tags' },
+    { path: covers, action: 'to_description' },
+    { path: covers, action: 'check?file=private' },
+    { path: covers + '?file=private', action: 'check' },
     { path: descriptions, action: 'download?text=private' },
     { path: descriptions + '#draft', action: 'download' },
     { path: path + '?text=private' },

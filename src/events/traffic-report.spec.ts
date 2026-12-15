@@ -206,7 +206,7 @@ describe('Traffic quality and tag generator in the admin report', () => {
       { ...download(7), createdAt: at(-5) },
       { ...download(7), landingPath: '/private' },
     ]);
-    expect(result.caseTools).toEqual([
+    expect(result.caseTools.slice(0, 2)).toEqual([
       {
         path: title,
         visitors: 3,
@@ -248,9 +248,87 @@ describe('Traffic quality and tag generator in the admin report', () => {
     expect(result.tagGenerator.totals.visitors).toBe(0);
     expect(result.acquisition.totals.visitors).toBe(5);
   });
+  it('counts completed cover actions per browser and mode, excluding QA, bots and invalid observations', async () => {
+    const cover = '/behance-cover-checker';
+    const visit = (n: number) => ({
+      ...page(n),
+      entityId: cover,
+      landingPath: cover,
+    });
+    const action = (n: number, name: string, mode = 'custom') => ({
+      ...utility(n, 'CASE_TOOL_' + name),
+      entityId: cover + '#' + mode,
+      landingPath: cover,
+    });
+    const result = await report([
+      visit(1),
+      visit(1),
+      action(1, 'CHECKED'),
+      action(1, 'CHECKED'),
+      action(1, 'RECHECKED'),
+      action(1, 'RECHECKED'),
+      action(1, 'DOWNLOAD_STARTED'),
+      action(1, 'COPIED'),
+      action(1, 'CHECKED', 'example'),
+      action(1, 'COPIED', 'example'),
+      visit(2),
+      action(2, 'CHECKED'),
+      action(2, 'COPIED'),
+      action(2, 'COPIED'),
+      visit(3),
+      action(3, 'SAVED'),
+      action(3, 'GENERATED'),
+      action(3, 'TO_TAGS'),
+      action(3, 'CHECKED', 'bad'),
+      { ...action(3, 'CHECKED'), createdAt: at(-4) },
+      { ...action(3, 'CHECKED'), trafficClass: 'bot' },
+      { ...action(3, 'DOWNLOAD_STARTED'), trafficClass: 'probe' },
+      visit(4),
+      action(4, 'CHECKED'),
+      { ...click(4), isInternal: true },
+      { ...visit(5), trafficClass: 'bot' },
+      action(5, 'CHECKED'),
+      { ...visit(6), trafficClass: 'unknown' },
+      action(6, 'RECHECKED'),
+      page(7),
+      action(7, 'CHECKED'),
+      // Copy and download are shared event names, scoped by the tool's entity.
+      { ...visit(8), entityId: '/behance-description-generator' },
+      action(8, 'DOWNLOAD_STARTED'),
+      action(8, 'COPIED'),
+      {
+        ...action(8, 'CHECKED'),
+        entityId: '/behance-description-generator#custom',
+      },
+    ]);
+    expect(result.caseTools.find((item) => item.path === cover)).toEqual({
+      path: cover,
+      visitors: 3,
+      modes: [
+        {
+          mode: 'custom',
+          activeVisitors: 2,
+          checked: 2,
+          rechecked: 1,
+          copied: 2,
+          downloadStarted: 1,
+        },
+        {
+          mode: 'example',
+          activeVisitors: 1,
+          checked: 1,
+          rechecked: 0,
+          copied: 1,
+          downloadStarted: 0,
+        },
+      ],
+    });
+    expect(result.caseTools[1].modes[0].activeVisitors).toBe(0);
+  });
   it('keeps zeroes for published tools without inventing visitors', async () => {
     const result = await report([]);
-    expect(result.caseTools).toEqual(
+    expect(result.caseTools).toHaveLength(3);
+    expect(result.caseTools.slice(0, 2)).toEqual(
       [
         { path: '/behance-title-generator', extra: { toDescription: 0 } },
         {
@@ -271,6 +349,18 @@ describe('Traffic quality and tag generator in the admin report', () => {
         })),
       })),
     );
+    expect(result.caseTools[2]).toEqual({
+      path: '/behance-cover-checker',
+      visitors: 0,
+      modes: ['custom', 'example'].map((mode) => ({
+        mode,
+        activeVisitors: 0,
+        checked: 0,
+        rechecked: 0,
+        copied: 0,
+        downloadStarted: 0,
+      })),
+    });
   });
 
   it('uses the same traffic filter for all public reports without erasing real signups', async () => {
