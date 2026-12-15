@@ -12,7 +12,7 @@ optional `landingPath` and boolean `internal`. Supported source labels are
 `direct`, `google`, `yandex`, `referral`, `campaign`, `dsgners`, `dsgners-case-presentation`, `dsgners-uiux-query-selection`, `dsgners-coffee-tags`, `behance`, `dprofile`, `dsgners-lookbook`, `dprofile-lookbook`, `behance-lookbook` and `cyrillicdesign-lookbook`. Paths are bounded to 200
 characters and the public `/`, `/tags[/slug]`, `/guides[/slug]`, `/plans`, `/help`,
 `/behance-tag-generator`, `/behance-title-generator`, `/behance-description-generator`,
-`/demo` and `/auth` routes. Full URLs, queries, fragments and email characters are
+`/behance-cover-checker`, `/demo` and `/auth` routes. Full URLs, queries, fragments and email characters are
 rejected. No referrer URLs, UTM values, IPs, user agents, emails, passwords or OTPs
 are stored in ProductEvent metadata.
 
@@ -167,22 +167,28 @@ both this click and an observed picker visit after the guide. The two requests
 can arrive in either order. The share is opened / visitors, undefined at zero.
 These are associations within a browser, with no causal guarantee.
 
-## Behance titles and descriptions
+## Behance titles, descriptions and covers
 
 `POST /events/case-tool?mode=custom` records work on a visitor's project.
 Use `?mode=example` for a sample. Exactly one of these modes is required.
 The body contains the visit fields and one fixed action. The service stores
 the tool's public route and mode as `entityId = path#mode`. Project fields,
 generated text, tags, file names and clipboard contents stay in the browser.
+Cover telemetry excludes image data, dimensions, crop coordinates, file
+metadata, analysis results and report text. Use the same fixed fields for
+all tools. The server validates each action against the supplied route.
 
 | Action | Accepted on | Report field | What the client observed |
 | --- | --- | --- | --- |
-| `generate` | Both | `generated` | A result was produced |
-| `copy` | Both | `copied` | Copy succeeded |
-| `save` | Both | `saved` | A browser draft was saved |
-| `to_tags` | Both | `toTags` | A visitor chose to transfer the result to the tag picker |
+| `generate` | Titles and descriptions | `generated` | A result was produced |
+| `copy` | All three | `copied` | The browser confirmed copying a title, description or text report |
+| `save` | Titles and descriptions | `saved` | A browser draft was saved |
+| `to_tags` | Titles and descriptions | `toTags` | A visitor chose to transfer the result to the tag picker |
 | `to_description` | `/behance-title-generator` | `toDescription` | A visitor chose to transfer a title to the description tool |
 | `download` | `/behance-description-generator` | `downloadStarted` | A TXT download started |
+| `check` | `/behance-cover-checker` | `checked` | Initial analysis finished and results are ready |
+| `recheck` | `/behance-cover-checker` | `rechecked` | Another analysis finished |
+| `download` | `/behance-cover-checker` | `downloadStarted` | A PNG download started |
 
 Both transfers record a choice on the originating page. A destination visit
 requires its own `PAGE_VISIT`. The client cannot verify a final file save.
@@ -191,7 +197,7 @@ In `GET /admin/funnel`, each `caseTools` entry contains a `path`, distinct
 `visitors` to that page and two `modes` rows. Each row has a `mode`, the
 applicable action counts and `activeVisitors` for browsers with at least one
 such action. Each count deduplicates browser IDs independently. A browser
-can appear in both modes and in both tools. Adding their counts overstates
+can appear in both modes and in multiple tools. Adding their counts overstates
 unique reach. An action requires an observed browser visit to that exact
 tool in the last 30 days, timestamped at or before the action. The shared
 traffic and QA filters apply. Deploy the API first. No migration is needed.

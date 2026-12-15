@@ -8,7 +8,12 @@ import {
 // Only published tools enter this list. Each path is also an exact public landing.
 const TITLE_PATH = '/behance-title-generator';
 const DESCRIPTION_PATH = '/behance-description-generator';
-export const CASE_TOOL_PATHS = [TITLE_PATH, DESCRIPTION_PATH] as const;
+const COVER_PATH = '/behance-cover-checker';
+export const CASE_TOOL_PATHS = [
+  TITLE_PATH,
+  DESCRIPTION_PATH,
+  COVER_PATH,
+] as const;
 export type CaseToolPath = (typeof CASE_TOOL_PATHS)[number];
 export const CASE_TOOL_MODES = ['custom', 'example'] as const;
 export type CaseToolMode = (typeof CASE_TOOL_MODES)[number];
@@ -19,6 +24,8 @@ export const CASE_TOOL_EVENTS = {
   to_tags: 'CASE_TOOL_TO_TAGS',
   to_description: 'CASE_TOOL_TO_DESCRIPTION',
   download: 'CASE_TOOL_DOWNLOAD_STARTED',
+  check: 'CASE_TOOL_CHECKED',
+  recheck: 'CASE_TOOL_RECHECKED',
 } as const;
 export type CaseToolAction = keyof typeof CASE_TOOL_EVENTS;
 export const CASE_TOOL_ACTIONS = Object.keys(
@@ -28,7 +35,21 @@ const commonActions = ['generate', 'copy', 'save', 'to_tags'] as const;
 const actionsByPath: Record<CaseToolPath, readonly CaseToolAction[]> = {
   [TITLE_PATH]: [...commonActions, 'to_description'],
   [DESCRIPTION_PATH]: [...commonActions, 'download'],
+  [COVER_PATH]: ['check', 'recheck', 'download', 'copy'],
 };
+const reportFields = {
+  generate: 'generated',
+  copy: 'copied',
+  save: 'saved',
+  to_tags: 'toTags',
+  to_description: 'toDescription',
+  download: 'downloadStarted',
+  check: 'checked',
+  recheck: 'rechecked',
+} as const satisfies Record<CaseToolAction, string>;
+type ActionCounts = Partial<
+  Record<(typeof reportFields)[CaseToolAction], number>
+>;
 export const isCaseToolAction = (
   path: CaseToolPath,
   value: unknown,
@@ -56,12 +77,11 @@ export function summarizeCaseTools(
     const modes = CASE_TOOL_MODES.map((mode) => ({
       mode,
       activeVisitors: new Set<string>(),
-      generated: new Set<string>(),
-      copied: new Set<string>(),
-      saved: new Set<string>(),
-      toTags: new Set<string>(),
-      toDescription: new Set<string>(),
-      downloadStarted: new Set<string>(),
+      actions: actionsByPath[path].map((action) => ({
+        name: CASE_TOOL_EVENTS[action],
+        field: reportFields[action],
+        browsers: new Set<string>(),
+      })),
     }));
     for (const event of browserEvents) {
       if (
@@ -97,46 +117,20 @@ export function summarizeCaseTools(
       if (!id) continue;
       const first = visits.get(id);
       if (!first || event.createdAt < first) continue;
-      const action = actionsByPath[path].find(
-        (key) => CASE_TOOL_EVENTS[key] === event.name,
-      );
+      const action = mode.actions.find((item) => item.name === event.name);
       if (!action) continue;
       mode.activeVisitors.add(id);
-      switch (action) {
-        case 'generate':
-          mode.generated.add(id);
-          break;
-        case 'copy':
-          mode.copied.add(id);
-          break;
-        case 'save':
-          mode.saved.add(id);
-          break;
-        case 'to_tags':
-          mode.toTags.add(id);
-          break;
-        case 'to_description':
-          mode.toDescription.add(id);
-          break;
-        case 'download':
-          mode.downloadStarted.add(id);
-          break;
-      }
+      action.browsers.add(id);
     }
     return {
       path,
       visitors: visits.size,
-      modes: modes.map((row) => ({
-        mode: row.mode,
-        activeVisitors: row.activeVisitors.size,
-        generated: row.generated.size,
-        copied: row.copied.size,
-        saved: row.saved.size,
-        toTags: row.toTags.size,
-        ...(path === TITLE_PATH
-          ? { toDescription: row.toDescription.size }
-          : { downloadStarted: row.downloadStarted.size }),
-      })),
+      modes: modes.map(({ mode, activeVisitors, actions }) => {
+        const counts: ActionCounts = {};
+        for (const action of actions)
+          counts[action.field] = action.browsers.size;
+        return { mode, activeVisitors: activeVisitors.size, ...counts };
+      }),
     };
   });
 }
