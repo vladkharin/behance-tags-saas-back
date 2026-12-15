@@ -72,6 +72,87 @@ function report(
 }
 
 describe('Traffic quality and tag generator in the admin report', () => {
+  it('measures title results per mode and visitor only after a real tool visit', async () => {
+    const tool = '/behance-title-generator';
+    const visit = (n: number) => ({
+      ...page(n),
+      entityId: tool,
+      landingPath: tool,
+      source: 'dprofile-lookbook',
+    });
+    const action = (n: number, name: string, mode = 'custom') => ({
+      ...utility(n, 'CASE_TOOL_' + name),
+      entityId: tool + '#' + mode,
+    });
+    const result = await report([
+      action(1, 'GENERATED'),
+      visit(1),
+      visit(1),
+      visit(2),
+      action(1, 'GENERATED'),
+      action(1, 'COPIED'),
+      action(1, 'COPIED'),
+      action(1, 'SAVED'),
+      action(1, 'GENERATED', 'example'),
+      action(1, 'TO_TAGS', 'example'),
+      action(2, 'GENERATED'),
+      action(2, 'TO_TAGS'),
+      action(2, 'SAVED', 'example'),
+      // Missing visit, unrelated tool or malformed action.
+      page(3),
+      action(3, 'SAVED'),
+      action(4, 'SAVED'),
+      action(2, 'COPIED', 'other'),
+      { ...action(2, 'COPIED'), entityId: path + '#custom' },
+      { ...action(2, 'COPIED'), attributionKind: 'client-click' },
+      { ...action(2, 'COPIED'), source: 'private' },
+      { ...action(2, 'COPIED'), createdAt: at(-4) },
+      { ...action(2, 'COPIED'), createdAt: at(1) },
+      // QA applies to the whole visitor. Bot/probe status applies to one request.
+      { ...visit(5), trafficClass: 'bot' },
+      action(5, 'SAVED'),
+      { ...action(2, 'COPIED'), trafficClass: 'probe' },
+      visit(6),
+      action(6, 'SAVED'),
+      { ...click(6), isInternal: true },
+      { ...visit(7), createdAt: at(-31 * 24) },
+      action(7, 'GENERATED'),
+      { ...visit(8), landingPath: null },
+      action(8, 'GENERATED'),
+    ]);
+    expect(result.caseTools).toEqual([
+      {
+        path: tool,
+        visitors: 2,
+        modes: [
+          { mode: 'custom', generated: 2, copied: 1, saved: 1, toTags: 1 },
+          { mode: 'example', generated: 1, copied: 0, saved: 1, toTags: 1 },
+        ],
+      },
+    ]);
+    expect(result.tagGenerator.totals).toMatchObject({
+      visitors: 1,
+      edited: 0,
+      copied: 0,
+    });
+  });
+  it('keeps zeroes for published tools without inventing a title visitor', async () => {
+    const result = await report([]);
+    expect(result.caseTools).toEqual([
+      {
+        path: '/behance-title-generator',
+        visitors: 0,
+        modes: ['custom', 'example'].map((mode) => ({
+          mode,
+          generated: 0,
+          copied: 0,
+          saved: 0,
+          toTags: 0,
+        })),
+      },
+    ]);
+  });
+
   it('uses the same traffic filter for all public reports without erasing real signups', async () => {
     const events = [
       'bot',

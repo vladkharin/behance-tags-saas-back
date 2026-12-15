@@ -126,6 +126,10 @@ describe('Acquisition boundary DTOs', () => {
       'dsgners-case-presentation',
       'dsgners-uiux-query-selection',
       'dsgners-coffee-tags',
+      'dsgners-lookbook',
+      'dprofile-lookbook',
+      'behance-lookbook',
+      'cyrillicdesign-lookbook',
       'behance',
       'dprofile',
     ]);
@@ -179,6 +183,10 @@ describe('Acquisition boundary DTOs', () => {
     });
     for (const source of [
       'DSGNERS',
+      'dsgners-lookbook-extra',
+      'behance-lookbook ',
+      'Dprofile-lookbook',
+      'cyrillicdesign-lookbook?private=1',
       'dsgners-case-presentation-extra',
       'prefix-dsgners-case-presentation',
       'dsgners-uiux-query-selection-extra',

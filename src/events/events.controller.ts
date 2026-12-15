@@ -11,6 +11,11 @@ import {
   TAG_GENERATOR_PATH,
   type TagGeneratorAction,
 } from './tag-generator';
+import {
+  CASE_TOOL_ACTIONS,
+  CASE_TOOL_PATHS,
+  type CaseToolAction,
+} from './case-tool';
 import { classifyTraffic } from './traffic';
 import {
   Body,
@@ -66,6 +71,10 @@ export class TagHelperDto extends VisitDto {
 export class TagGeneratorDto extends VisitDto {
   @IsIn([TAG_GENERATOR_PATH]) declare path: string;
   @IsIn(TAG_GENERATOR_ACTIONS) action!: TagGeneratorAction;
+}
+export class CaseToolDto extends VisitDto {
+  @IsIn(CASE_TOOL_PATHS) declare path: string;
+  @IsIn(CASE_TOOL_ACTIONS) action!: CaseToolAction;
 }
 class ReportViewedDto {
   @IsUUID() projectId!: string;
@@ -131,6 +140,24 @@ export class EventsController {
       dto.internal,
       classifyTraffic(userAgent),
       mode,
+    );
+  }
+  @Post('events/case-tool')
+  @Throttle({ default: { limit: 20, ttl: 60000 } })
+  caseTool(
+    @Body() dto: CaseToolDto,
+    @Headers('user-agent') userAgent: string | undefined,
+    @Query('mode') mode: unknown,
+  ) {
+    return this.events.caseTool(
+      dto.visitorId,
+      dto.path,
+      dto.source,
+      dto.action,
+      mode,
+      dto.landingPath,
+      dto.internal,
+      classifyTraffic(userAgent),
     );
   }
   @Post('events/report-viewed')

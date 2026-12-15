@@ -10,11 +10,15 @@ export const ACQUISITION_SOURCES = [
   'dsgners-case-presentation',
   'dsgners-uiux-query-selection',
   'dsgners-coffee-tags',
+  'dsgners-lookbook',
+  'dprofile-lookbook',
+  'behance-lookbook',
+  'cyrillicdesign-lookbook',
   'behance',
   'dprofile',
 ] as const;
 export const PUBLIC_LANDING_PATTERN =
-  /^\/(?:tags(?:\/[a-z0-9-]+)?|guides(?:\/[a-z0-9-]+)?|plans|help|demo|auth|behance-tag-generator)?$/;
+  /^\/(?:tags(?:\/[a-z0-9-]+)?|guides(?:\/[a-z0-9-]+)?|plans|help|demo|auth|behance-tag-generator|behance-title-generator)?$/;
 export type AttributionKind =
   | 'observed-visit'
   | 'client-declared'
