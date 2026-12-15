@@ -148,7 +148,7 @@ Robokassa возвращает `bad sign`; прочие ошибки прове�
 | --- | --- | --- |
 | POST `/events/visit` | Публичный, 20/мин | `{visitorId,path,source,landingPath?,internal?}`: UUID, разрешённые публичные пути и фиксированный источник |
 | POST `/events/tag-helper` | Публичный, 20/мин | Только `prepare`/`copy` на фиксированном пути гайда; без тегов/ввода/результата; [контракт](TAG_HELPER.md) |
-| POST `/events/case-tool?mode=custom` или `?mode=example` | Публичный, 20/мин | Поля визита и разрешённое для страницы действие. У аудита кейса и проверки обложек доступны `check`, `recheck`, `copy` и `download`. Событие не содержит текста проекта, отчёта или изображения. [Условия учёта](ACQUISITION.md#behance-titles-descriptions-covers-and-project-audits) |
+| POST `/events/case-tool?mode=custom` или `?mode=example` | Публичный, 20/мин | Поля визита и разрешённое для страницы действие. У аудита кейса, проверки обложек и сравнения проектов доступны `check`, `recheck`, `copy` и `download`. Событие не содержит названий, ссылок, дат публикации, изображений или текста отчёта. [Условия учёта](ACQUISITION.md#behance-case-tools) |
 | POST `/events/cta` | Публичный, 20/мин | Фиксированные CTA; две формы гайдов записывают факт корректной отправки без ссылки проекта; [контракт](INTERACTIONS.md) |
 | POST `/events/report-viewed` | JWT | `{projectId}`: просмотр собственного готового отчёта, дедупликация по дню UTC |
 | GET `/admin/funnel` | JWT + admin | Воронка зарегистрированных когорт за 30 дней |
