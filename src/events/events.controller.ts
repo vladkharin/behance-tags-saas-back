@@ -18,6 +18,7 @@ import {
   Get,
   Headers,
   Post,
+  Query,
   UseGuards,
 } from '@nestjs/common';
 import {
@@ -118,6 +119,8 @@ export class EventsController {
   tagGenerator(
     @Body() dto: TagGeneratorDto,
     @Headers('user-agent') userAgent?: string,
+    // Preserve repeated parameters as arrays so the allowlist rejects them.
+    @Query('mode') mode?: unknown,
   ) {
     return this.events.tagGenerator(
       dto.visitorId,
@@ -127,6 +130,7 @@ export class EventsController {
       dto.landingPath,
       dto.internal,
       classifyTraffic(userAgent),
+      mode,
     );
   }
   @Post('events/report-viewed')

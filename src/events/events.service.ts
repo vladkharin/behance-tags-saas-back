@@ -5,6 +5,8 @@ import {
 import { type TrafficClass } from './traffic';
 import {
   isTagGeneratorAction,
+  isTagGeneratorMode,
+  tagGeneratorEntity,
   TAG_GENERATOR_EVENTS,
   TAG_GENERATOR_PATH,
 } from './tag-generator';
@@ -436,12 +438,14 @@ export class EventsService {
     landingPath?: string,
     internal = false,
     trafficClass: TrafficClass = 'unknown',
+    mode?: unknown,
   ) {
     const visitorId = cleanVisitor(rawVisitorId);
     if (
       !visitorId ||
       path !== TAG_GENERATOR_PATH ||
       !isTagGeneratorAction(action) ||
+      (mode !== undefined && !isTagGeneratorMode(mode)) ||
       !validSource(source) ||
       (landingPath != null && !cleanLanding(landingPath))
     )
@@ -450,7 +454,7 @@ export class EventsService {
       {
         name: TAG_GENERATOR_EVENTS[action],
         visitorId,
-        entityId: TAG_GENERATOR_PATH,
+        entityId: tagGeneratorEntity(mode),
         source,
         landingPath: cleanLanding(landingPath),
         attributionKind: 'client-utility',

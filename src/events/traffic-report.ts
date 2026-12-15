@@ -6,7 +6,12 @@ import {
   type AcquisitionEvent,
   type AcquisitionUser,
 } from './acquisition';
-import { TAG_GENERATOR_EVENTS, TAG_GENERATOR_PATH } from './tag-generator';
+import {
+  TAG_GENERATOR_EVENTS,
+  TAG_GENERATOR_MODES,
+  TAG_GENERATOR_PATH,
+  tagGeneratorEntity,
+} from './tag-generator';
 
 // Count saved page observations, not requests or unique browser IDs. An
 // internal mark takes precedence, even if it arrived on a different event.
@@ -52,18 +57,7 @@ const emptyCounts = () => ({
 });
 type Metric = Exclude<keyof ReturnType<typeof emptyCounts>, 'visitors'>;
 
-function generatorAction(event: AcquisitionEvent): Metric | undefined {
-  if (
-    event.name === 'CTA_CLICK' &&
-    event.entityId === TAG_GENERATOR_PATH + '#generator_register' &&
-    event.attributionKind === 'client-click'
-  )
-    return 'registerClicks';
-  if (
-    event.entityId !== TAG_GENERATOR_PATH ||
-    event.attributionKind !== 'client-utility'
-  )
-    return;
+function generatorAction(event: AcquisitionEvent) {
   switch (event.name) {
     case TAG_GENERATOR_EVENTS.edit:
       return 'edited';
@@ -83,6 +77,13 @@ export function summarizeTagGenerator(
   since: Date,
   now: Date,
 ) {
+  // Modes overlap. A visitor can use several modes but counts once in totals.
+  const modeActions = TAG_GENERATOR_MODES.map((mode) => ({
+    mode,
+    edited: new Set<string>(),
+    copied: new Set<string>(),
+    csvStarted: new Set<string>(),
+  }));
   const guideVisits = new Map<
     string,
     { at: Date; source: string; clicked: boolean }
@@ -144,10 +145,25 @@ export function summarizeTagGenerator(
       event.createdAt >= guide.at
     )
       guide.clicked = true;
-    const action = generatorAction(event);
     const visit = visits.get(id);
-    if (action && visit && event.createdAt >= visit.at)
-      visit.actions.add(action);
+    if (!visit || event.createdAt < visit.at) continue;
+    if (
+      event.name === 'CTA_CLICK' &&
+      event.entityId === TAG_GENERATOR_PATH + '#generator_register' &&
+      event.attributionKind === 'client-click'
+    ) {
+      visit.actions.add('registerClicks');
+      continue;
+    }
+    if (event.attributionKind !== 'client-utility') continue;
+    const action = generatorAction(event);
+    if (!action) continue;
+    const group = modeActions.find(
+      (row) => tagGeneratorEntity(row.mode) === event.entityId,
+    );
+    if (!group && event.entityId !== TAG_GENERATOR_PATH) continue;
+    group?.[action].add(id);
+    visit.actions.add(action);
   }
   for (const user of users) {
     for (const event of user.productEvents) {
@@ -193,6 +209,12 @@ export function summarizeTagGenerator(
   return {
     guideSearch,
     totals,
+    modes: modeActions.map(({ mode, edited, copied, csvStarted }) => ({
+      mode,
+      edited: edited.size,
+      copied: copied.size,
+      csvStarted: csvStarted.size,
+    })),
     groups: [...groups]
       .map(([source, counts]) => ({ source, ...counts }))
       .sort(
