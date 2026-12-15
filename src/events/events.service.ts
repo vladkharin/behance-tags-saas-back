@@ -487,7 +487,7 @@ export class EventsService {
     if (
       !visitorId ||
       !isCaseToolPath(path) ||
-      !isCaseToolAction(action) ||
+      !isCaseToolAction(path, action) ||
       !isCaseToolMode(mode) ||
       !validSource(source) ||
       (landingPath != null && !cleanLanding(landingPath))

@@ -9,9 +9,10 @@ accounting revenue. Client-side source labels remain untrusted measurements.
 
 `POST /events/visit` accepts existing `visitorId` (UUID), `path`, and `source`, plus
 optional `landingPath` and boolean `internal`. Supported source labels are
-`direct`, `google`, `yandex`, `referral`, `campaign`, `dsgners`, `dsgners-case-presentation`, `dsgners-uiux-query-selection`, `dsgners-coffee-tags`, `behance`, `dprofile`. Paths are bounded to 200
+`direct`, `google`, `yandex`, `referral`, `campaign`, `dsgners`, `dsgners-case-presentation`, `dsgners-uiux-query-selection`, `dsgners-coffee-tags`, `behance`, `dprofile`, `dsgners-lookbook`, `dprofile-lookbook`, `behance-lookbook` and `cyrillicdesign-lookbook`. Paths are bounded to 200
 characters and the public `/`, `/tags[/slug]`, `/guides[/slug]`, `/plans`, `/help`,
-`/behance-tag-generator`, `/demo` and `/auth` routes. Full URLs, queries, fragments and email characters are
+`/behance-tag-generator`, `/behance-title-generator`, `/behance-description-generator`,
+`/demo` and `/auth` routes. Full URLs, queries, fragments and email characters are
 rejected. No referrer URLs, UTM values, IPs, user agents, emails, passwords or OTPs
 are stored in ProductEvent metadata.
 
@@ -126,7 +127,7 @@ The maintenance runner adds the nullable ProductEvent field `trafficClass` in
 `20261215000000_event_traffic_class`. Deploy the API first. Rollback can leave
 the column in place. No backfill is required or reliable for past User-Agents.
 
-All four public event endpoints classify the request header on the server.
+All public event endpoints classify the request header on the server.
 They store only `browser`, `bot`, `probe` or `unknown`. The unique key is
 `public-v3:<trafficClass>:<name>:<attributionKind or legacy>:<visitorId>:<entityId>`.
 A bot cannot consume the browser key. Only explicit internal marks are sticky.
@@ -165,6 +166,35 @@ The denominator requires an observed guide visit with the guide as landing.
 both this click and an observed picker visit after the guide. The two requests
 can arrive in either order. The share is opened / visitors, undefined at zero.
 These are associations within a browser, with no causal guarantee.
+
+## Behance titles and descriptions
+
+`POST /events/case-tool?mode=custom` records work on a visitor's project.
+Use `?mode=example` for a sample. Exactly one of these modes is required.
+The body contains the visit fields and one fixed action. The service stores
+the tool's public route and mode as `entityId = path#mode`. Project fields,
+generated text, tags, file names and clipboard contents stay in the browser.
+
+| Action | Accepted on | Report field | What the client observed |
+| --- | --- | --- | --- |
+| `generate` | Both | `generated` | A result was produced |
+| `copy` | Both | `copied` | Copy succeeded |
+| `save` | Both | `saved` | A browser draft was saved |
+| `to_tags` | Both | `toTags` | A visitor chose to transfer the result to the tag picker |
+| `to_description` | `/behance-title-generator` | `toDescription` | A visitor chose to transfer a title to the description tool |
+| `download` | `/behance-description-generator` | `downloadStarted` | A TXT download started |
+
+Both transfers record a choice on the originating page. A destination visit
+requires its own `PAGE_VISIT`. The client cannot verify a final file save.
+
+In `GET /admin/funnel`, each `caseTools` entry contains a `path`, distinct
+`visitors` to that page and two `modes` rows. Each row has a `mode`, the
+applicable action counts and `activeVisitors` for browsers with at least one
+such action. Each count deduplicates browser IDs independently. A browser
+can appear in both modes and in both tools. Adding their counts overstates
+unique reach. An action requires an observed browser visit to that exact
+tool in the last 30 days, timestamped at or before the action. The shared
+traffic and QA filters apply. Deploy the API first. No migration is needed.
 
 ## Internal and QA exclusion
 
