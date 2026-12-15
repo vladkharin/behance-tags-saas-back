@@ -12,6 +12,7 @@ import { cleanLanding } from './acquisition';
 const path = '/behance-title-generator';
 const descriptions = '/behance-description-generator';
 const covers = '/behance-cover-checker';
+const audit = '/behance-project-audit';
 const payload = {
   visitorId: '11111111-1111-4111-8111-111111111111',
   path,
@@ -106,6 +107,10 @@ describe('Case tool HTTP telemetry', () => {
           width: 87654,
           height: 54321,
           crop: { x: 87, y: 33 },
+          project: { title: 'private', sections: ['private'] },
+          photo: 'data:image/jpeg;base64,private',
+          score: 42,
+          advice: ['private'],
           report: 'private',
           description: 'private',
           title: 'private',
@@ -119,15 +124,17 @@ describe('Case tool HTTP telemetry', () => {
       save: 'CASE_TOOL_SAVED',
       to_tags: 'CASE_TOOL_TO_TAGS',
     };
+    const checks = {
+      check: 'CASE_TOOL_CHECKED',
+      recheck: 'CASE_TOOL_RECHECKED',
+      download: 'CASE_TOOL_DOWNLOAD_STARTED',
+      copy: 'CASE_TOOL_COPIED',
+    };
     const actions = {
       [path]: { ...common, to_description: 'CASE_TOOL_TO_DESCRIPTION' },
       [descriptions]: { ...common, download: 'CASE_TOOL_DOWNLOAD_STARTED' },
-      [covers]: {
-        check: 'CASE_TOOL_CHECKED',
-        recheck: 'CASE_TOOL_RECHECKED',
-        download: 'CASE_TOOL_DOWNLOAD_STARTED',
-        copy: 'CASE_TOOL_COPIED',
-      },
+      [covers]: checks,
+      [audit]: checks,
     };
     for (const tool of CASE_TOOL_PATHS) {
       const names = actions[tool];
@@ -155,7 +162,7 @@ describe('Case tool HTTP telemetry', () => {
     const rows = productEvent.createMany.mock.calls.map(
       ([insert]) => insert.data[0],
     );
-    expect(new Set(rows.map((r) => r.dedupeKey)).size).toBe(29);
+    expect(new Set(rows.map((r) => r.dedupeKey)).size).toBe(37);
     expect(rows[0].dedupeKey).toBe(rows.at(-2)?.dedupeKey);
     expect(rows.at(-1)?.trafficClass).toBe('bot');
     expect(JSON.stringify(rows)).not.toContain('private');
@@ -206,6 +213,13 @@ describe('Case tool HTTP telemetry', () => {
     { path: covers, action: 'to_description' },
     { path: covers, action: 'check?file=private' },
     { path: covers + '?file=private', action: 'check' },
+    { path: audit, action: 'generate' },
+    { path: audit, action: 'save' },
+    { path: audit, action: 'to_tags' },
+    { path: audit, action: 'to_description' },
+    { path: audit, action: 'check?project=private' },
+    { path: audit + '?title=private', action: 'check' },
+    { path: audit, action: 'copy', landingPath: audit + '#private' },
     { path: descriptions, action: 'download?text=private' },
     { path: descriptions + '#draft', action: 'download' },
     { path: path + '?text=private' },
