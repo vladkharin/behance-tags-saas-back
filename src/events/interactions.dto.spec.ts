@@ -32,6 +32,7 @@ describe('Public CTA production validation pipeline', () => {
       ['guide_demo', '/guides/case'],
       ['demo_register', '/demo'],
       ['generator_register', '/behance-tag-generator'],
+      ['guide_tags_generator', '/guides/kak-pravilno-podbirat-tegi-na-behance'],
       ['demo_project_submit', '/demo'],
       [
         'guide_tags_project_submit',
@@ -109,6 +110,7 @@ describe('Public CTA production validation pipeline', () => {
       payload.cta,
       payload.landingPath,
       false,
+      'unknown',
     );
     cta.mockClear();
     await expect(

@@ -125,6 +125,7 @@ describe('Acquisition boundary DTOs', () => {
       'dsgners',
       'dsgners-case-presentation',
       'dsgners-uiux-query-selection',
+      'dsgners-coffee-tags',
       'behance',
       'dprofile',
     ]);

@@ -76,7 +76,9 @@ Production возник до полноценного журнала Prisma. П�
 запускает `scripts/apply-maintenance-migrations.cjs`, затем API. Скрипт применяет
 только явно разрешённые добавочные миграции декабря: email плательщика,
 результаты анализа, активность тегов, продуктовые события, auth baseline,
-acquisition attribution и `20261212000000_pending_project_handoff`. Он использует
+acquisition attribution, `20261212000000_pending_project_handoff` и
+`20261215000000_event_traffic_class`. Последняя добавляет только nullable-поле
+`ProductEvent.trafficClass`. При откате приложения поле можно оставить. Скрипт использует
 транзакцию/advisory lock, отдельную таблицу `_BeRankedMaintenanceMigration` и
 контрольную сумму SQL. Изменять уже применённый SQL нельзя.
 

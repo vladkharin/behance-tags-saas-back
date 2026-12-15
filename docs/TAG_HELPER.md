@@ -21,7 +21,7 @@ The accepted body is:
 ```
 
 `visitorId` is a client UUID; `source` uses the existing fixed allowlist, including
-`dsgners`, `dsgners-case-presentation`, `dsgners-uiux-query-selection`, `behance` and `dprofile`. `action` is exactly `prepare` or `copy`. `path` is exactly the single
+`dsgners`, `dsgners-case-presentation`, `dsgners-uiux-query-selection`, `dsgners-coffee-tags`, `behance` and `dprofile`. `action` is exactly `prepare` or `copy`. `path` is exactly the single
 guide above, without a trailing slash, query or fragment. `landingPath` is optional
 and uses the existing public-path bounds; optional `internal` accepts actual JSON
 booleans, not strings/numbers coerced by implicit conversion. Invalid defined
@@ -37,7 +37,7 @@ email or arbitrary metadata. The server constructs only fixed events:
 | copy | TAG_HELPER_COPIED |
 
 `entityId` is the fixed guide path, `attributionKind` is `client-utility`, and the
-dedupe key is `tag-helper-v1:<visitorId>:<fixed-path>:<action>`. Repeated requests
+dedupe key is `public-v3:<trafficClass>:<name>:client-utility:<visitorId>:<fixed-path>`. Repeated requests
 do not increase an action counter or replace the first event's source/time/landing.
 The existing client UUID expires after 30 days; backend dedupe is not a daily
 bucket. Copy can be recorded without a recorded prepare if an earlier request

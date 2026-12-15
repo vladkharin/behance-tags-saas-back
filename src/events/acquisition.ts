@@ -9,6 +9,7 @@ export const ACQUISITION_SOURCES = [
   'dsgners',
   'dsgners-case-presentation',
   'dsgners-uiux-query-selection',
+  'dsgners-coffee-tags',
   'behance',
   'dprofile',
 ] as const;
@@ -47,6 +48,7 @@ export interface AcquisitionEvent {
   landingPath?: string | null;
   attributionKind?: string | null;
   isInternal?: boolean;
+  trafficClass?: string | null;
 }
 export interface AcquisitionUser {
   id: string;
@@ -103,7 +105,7 @@ export function summarizeAcquisition(
     const id = cleanVisitor(event.visitorId);
     if (id && event.isInternal) excludedVisitors.add(id);
   }
-  // Find the actual first v2 observation before applying the reporting window.
+  // Find the first filtered observation before applying the reporting window.
   const first = new Map<string, AcquisitionEvent>();
   for (const page of [...pages].sort(
     (a, b) =>
@@ -283,9 +285,8 @@ export function summarizeAcquisition(
     model: 'first-touch-30d' as const,
     since,
     trackingSince:
-      [...first.values()].sort(
-        (a, b) => a.createdAt.getTime() - b.createdAt.getTime(),
-      )[0]?.createdAt || null,
+      [...first].find(([id]) => !excludedVisitors.has(id))?.[1].createdAt ??
+      null,
     groups: [...groups.values()].sort(
       (a, b) =>
         b.visitors - a.visitors ||

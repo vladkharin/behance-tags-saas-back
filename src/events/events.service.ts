@@ -1,3 +1,13 @@
+import {
+  summarizeTagGenerator,
+  summarizeTrafficQuality,
+} from './traffic-report';
+import { type TrafficClass } from './traffic';
+import {
+  isTagGeneratorAction,
+  TAG_GENERATOR_EVENTS,
+  TAG_GENERATOR_PATH,
+} from './tag-generator';
 import { summarizeInteractions, validCtaPlacement } from './interactions';
 import {
   isTagHelperAction,
@@ -37,7 +47,8 @@ export type Milestone =
   | 'SCAN_FAILED'
   | 'CTA_CLICK'
   | 'TAG_HELPER_PREPARED'
-  | 'TAG_HELPER_COPIED';
+  | 'TAG_HELPER_COPIED'
+  | (typeof TAG_GENERATOR_EVENTS)[keyof typeof TAG_GENERATOR_EVENTS];
 
 // A cohort is new accounts with a recorded registration. Background scans are
 // explicitly marked and never interpreted as a visit or report view.
@@ -210,6 +221,7 @@ export class EventsService {
               ? await tx.productEvent.findFirst({
                   where: {
                     name: 'PAGE_VISIT',
+                    trafficClass: 'browser',
                     visitorId,
                     attributionKind: 'observed-visit',
                     landingPath: { not: null },
@@ -271,41 +283,38 @@ export class EventsService {
     }
   }
 
-  async visit(
-    rawVisitorId: string,
-    path: string,
-    source: string,
-    landingPath?: string,
-    internal = false,
+  // The key separates legacy rows and traffic classes. A preview or probe
+  // cannot consume a later browser observation or mark that visitor as QA.
+  private async observe(
+    event: {
+      name: Milestone;
+      visitorId: string;
+      entityId: string;
+      source: string;
+      landingPath: string | null;
+      attributionKind:
+        | 'observed-visit'
+        | 'client-utility'
+        | 'client-click'
+        | null;
+      trafficClass: TrafficClass;
+    },
+    internal: boolean,
   ) {
+    const { name, visitorId, entityId, trafficClass, attributionKind } = event;
     try {
-      const visitorId = cleanVisitor(rawVisitorId);
-      const cleanPath = cleanLanding(path);
-      if (!visitorId || !cleanPath || !validSource(source)) {
-        if (internal === true) throw new Error('Invalid internal marker');
-        return { success: true };
-      }
-      const landing = cleanLanding(landingPath);
       const sticky = await this.prisma.productEvent.findFirst({
         where: { visitorId, isInternal: true },
         select: { id: true },
       });
+      const dedupeKey = `public-v3:${trafficClass}:${name}:${attributionKind ?? 'legacy'}:${visitorId}:${entityId}`;
       await this.prisma.productEvent.createMany({
         data: [
-          {
-            name: 'PAGE_VISIT',
-            visitorId,
-            entityId: cleanPath,
-            source,
-            landingPath: landing,
-            attributionKind: landing ? 'observed-visit' : null,
-            isInternal: internal === true || !!sticky,
-            dedupeKey: `${landing ? 'visit-v2' : 'visit'}:${visitorId}:${cleanPath}`,
-          },
+          { ...event, isInternal: internal === true || !!sticky, dedupeKey },
         ],
         skipDuplicates: true,
       });
-      // Do this after insert: a competing unflagged insert may have won dedupe.
+      // Insert first so a dedupe conflict cannot swallow a new QA marker.
       if (internal === true) {
         const marked = await this.prisma.productEvent.updateMany({
           where: { visitorId },
@@ -314,13 +323,45 @@ export class EventsService {
         if (!marked.count) throw new Error('Internal marker was not persisted');
       }
     } catch {
-      this.logger.error('Could not persist page observation');
+      this.logger.error(`Could not persist ${name} observation`);
       if (internal === true)
         throw new ServiceUnavailableException(
           'Не удалось подтвердить исключение аналитики. Повторите позже.',
         );
     }
     return { success: true };
+  }
+
+  async visit(
+    rawVisitorId: string,
+    path: string,
+    source: string,
+    landingPath?: string,
+    internal = false,
+    trafficClass: TrafficClass = 'unknown',
+  ) {
+    const visitorId = cleanVisitor(rawVisitorId);
+    const cleanPath = cleanLanding(path);
+    if (!visitorId || !cleanPath || !validSource(source)) {
+      if (internal === true)
+        throw new ServiceUnavailableException(
+          'Не удалось подтвердить исключение аналитики. Повторите позже.',
+        );
+      return { success: true };
+    }
+    const landing = cleanLanding(landingPath);
+    return this.observe(
+      {
+        name: 'PAGE_VISIT',
+        visitorId,
+        entityId: cleanPath,
+        source,
+        landingPath: landing,
+        attributionKind: landing ? 'observed-visit' : null,
+        trafficClass,
+      },
+      internal,
+    );
   }
 
   async cta(
@@ -330,6 +371,7 @@ export class EventsService {
     cta: string,
     landingPath?: string,
     internal = false,
+    trafficClass: TrafficClass = 'unknown',
   ) {
     const visitorId = cleanVisitor(rawVisitorId);
     if (
@@ -340,43 +382,18 @@ export class EventsService {
     ) {
       throw new BadRequestException('Некорректное событие CTA');
     }
-    try {
-      const sticky = await this.prisma.productEvent.findFirst({
-        where: { visitorId, isInternal: true },
-        select: { id: true },
-      });
-      await this.prisma.productEvent.createMany({
-        data: [
-          {
-            name: 'CTA_CLICK',
-            visitorId,
-            entityId: `${path}#${cta}`,
-            source,
-            landingPath: cleanLanding(landingPath),
-            attributionKind: 'client-click',
-            isInternal: internal === true || !!sticky,
-            dedupeKey: `cta-v1:${visitorId}:${path}:${cta}`,
-          },
-        ],
-        skipDuplicates: true,
-      });
-      // Insert precedes the sticky update so dedupe/concurrent ordinary clicks
-      // cannot acknowledge an internal marker without persisting it.
-      if (internal === true) {
-        const marked = await this.prisma.productEvent.updateMany({
-          where: { visitorId },
-          data: { isInternal: true },
-        });
-        if (!marked.count) throw new Error('Internal marker was not persisted');
-      }
-    } catch {
-      this.logger.error('Could not persist CTA interaction');
-      if (internal === true)
-        throw new ServiceUnavailableException(
-          'Не удалось подтвердить исключение аналитики. Повторите позже.',
-        );
-    }
-    return { success: true };
+    return this.observe(
+      {
+        name: 'CTA_CLICK',
+        visitorId,
+        entityId: `${path}#${cta}`,
+        source,
+        landingPath: cleanLanding(landingPath),
+        attributionKind: 'client-click',
+        trafficClass,
+      },
+      internal,
+    );
   }
 
   async tagHelper(
@@ -386,6 +403,7 @@ export class EventsService {
     action: string,
     landingPath?: string,
     internal = false,
+    trafficClass: TrafficClass = 'unknown',
   ) {
     const visitorId = cleanVisitor(rawVisitorId);
     if (
@@ -396,41 +414,50 @@ export class EventsService {
       (landingPath != null && !cleanLanding(landingPath))
     )
       throw new BadRequestException('Некорректное событие помощника тегов');
-    try {
-      const sticky = await this.prisma.productEvent.findFirst({
-        where: { visitorId, isInternal: true },
-        select: { id: true },
-      });
-      await this.prisma.productEvent.createMany({
-        data: [
-          {
-            name: TAG_HELPER_EVENTS[action],
-            visitorId,
-            entityId: TAG_HELPER_PATH,
-            source,
-            landingPath: cleanLanding(landingPath),
-            attributionKind: 'client-utility',
-            isInternal: internal === true || !!sticky,
-            dedupeKey: `tag-helper-v1:${visitorId}:${TAG_HELPER_PATH}:${action}`,
-          },
-        ],
-        skipDuplicates: true,
-      });
-      if (internal === true) {
-        const marked = await this.prisma.productEvent.updateMany({
-          where: { visitorId },
-          data: { isInternal: true },
-        });
-        if (!marked.count) throw new Error('Internal marker was not persisted');
-      }
-    } catch {
-      this.logger.error('Could not persist tag helper interaction');
-      if (internal === true)
-        throw new ServiceUnavailableException(
-          'Не удалось подтвердить исключение аналитики. Повторите позже.',
-        );
-    }
-    return { success: true };
+    return this.observe(
+      {
+        name: TAG_HELPER_EVENTS[action],
+        visitorId,
+        entityId: TAG_HELPER_PATH,
+        source,
+        landingPath: cleanLanding(landingPath),
+        attributionKind: 'client-utility',
+        trafficClass,
+      },
+      internal,
+    );
+  }
+
+  async tagGenerator(
+    rawVisitorId: string,
+    path: string,
+    source: string,
+    action: string,
+    landingPath?: string,
+    internal = false,
+    trafficClass: TrafficClass = 'unknown',
+  ) {
+    const visitorId = cleanVisitor(rawVisitorId);
+    if (
+      !visitorId ||
+      path !== TAG_GENERATOR_PATH ||
+      !isTagGeneratorAction(action) ||
+      !validSource(source) ||
+      (landingPath != null && !cleanLanding(landingPath))
+    )
+      throw new BadRequestException('Некорректное событие подборщика тегов');
+    return this.observe(
+      {
+        name: TAG_GENERATOR_EVENTS[action],
+        visitorId,
+        entityId: TAG_GENERATOR_PATH,
+        source,
+        landingPath: cleanLanding(landingPath),
+        attributionKind: 'client-utility',
+        trafficClass,
+      },
+      internal,
+    );
   }
 
   async funnel() {
@@ -472,6 +499,7 @@ export class EventsService {
                 { name: 'CTA_CLICK' },
                 { name: TAG_HELPER_EVENTS.prepare },
                 { name: TAG_HELPER_EVENTS.copy },
+                { name: { in: Object.values(TAG_GENERATOR_EVENTS) } },
                 { isInternal: true },
               ],
             },
@@ -485,6 +513,7 @@ export class EventsService {
               visitorId: true,
               landingPath: true,
               attributionKind: true,
+              trafficClass: true,
               isInternal: true,
             },
           }),
@@ -531,7 +560,13 @@ export class EventsService {
             user.createdAt <= now &&
             !excluded.has(user.id),
         );
-        const pages = observations.filter(
+        // A QA mark is sticky across events. Bot and probe classification
+        // belongs only to a request and cannot disqualify another visit.
+        const browserEvents = observations.filter(
+          (event) => event.trafficClass === 'browser',
+        );
+        const eligibleUsers = users.filter((user) => !excluded.has(user.id));
+        const pages = browserEvents.filter(
           (event) => event.name === 'PAGE_VISIT',
         );
         const trafficBySource = new Map<string, Set<string>>();
@@ -550,14 +585,27 @@ export class EventsService {
         }
         const acquisition = summarizeAcquisition(
           pages,
-          users.filter((user) => !excluded.has(user.id)),
+          eligibleUsers,
           internalVisitors,
           since,
           now,
-          observations,
+          browserEvents,
         );
         return {
           since,
+          trafficQuality: summarizeTrafficQuality(
+            observations,
+            internalVisitors,
+            since,
+            now,
+          ),
+          tagGenerator: summarizeTagGenerator(
+            browserEvents,
+            eligibleUsers,
+            internalVisitors,
+            since,
+            now,
+          ),
           traffic: [...trafficBySource].map(([source, ids]) => ({
             source,
             sessions: ids.size,
@@ -569,8 +617,8 @@ export class EventsService {
             ),
           ),
           interactions: summarizeInteractions(
-            observations,
-            users.filter((user) => !excluded.has(user.id)),
+            browserEvents,
+            eligibleUsers,
             internalVisitors,
             since,
             now,
@@ -583,8 +631,9 @@ export class EventsService {
                 user.createdAt <= now &&
                 excluded.has(user.id),
             ).length,
-            legacyVisitEventsInWindow: pages.filter(
+            legacyVisitEventsInWindow: observations.filter(
               (event) =>
+                event.name === 'PAGE_VISIT' &&
                 event.createdAt >= since &&
                 event.createdAt <= now &&
                 event.attributionKind === null &&

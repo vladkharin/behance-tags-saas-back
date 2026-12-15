@@ -1,0 +1,226 @@
+import { ConfigService } from '@nestjs/config';
+import { EventsService } from './events.service';
+import {
+  TAG_GENERATOR_EVENTS,
+  TAG_GENERATOR_PATH as path,
+} from './tag-generator';
+import { TAG_HELPER_EVENTS, TAG_HELPER_PATH } from './tag-helper';
+import type { PrismaService } from '../prisma/prisma.service';
+import type { AcquisitionEvent } from './acquisition';
+
+const at = (hours: number) => new Date(Date.now() + hours * 3600000);
+const id = (n: number) =>
+  '11111111-1111-4111-8111-' + String(n).padStart(12, '0');
+const page = (
+  n: number,
+  trafficClass: string | null = 'browser',
+): AcquisitionEvent => ({
+  visitorId: id(n),
+  name: 'PAGE_VISIT',
+  source: 'dsgners-coffee-tags',
+  entityId: path,
+  landingPath: '/',
+  attributionKind: 'observed-visit',
+  trafficClass,
+  createdAt: at(-3),
+});
+const click = (n: number, trafficClass: string | null = 'browser') => ({
+  ...page(n, trafficClass),
+  name: 'CTA_CLICK',
+  entityId: path + '#generator_register',
+  attributionKind: 'client-click',
+  createdAt: at(-2),
+});
+const utility = (
+  n: number,
+  name: string,
+  trafficClass: string | null = 'browser',
+) => ({
+  ...page(n, trafficClass),
+  name,
+  attributionKind: 'client-utility',
+  createdAt: at(-2),
+});
+const account = (n: number, hours: number) => ({
+  id: 'user-' + n,
+  createdAt: at(hours),
+  email: 'u' + n + '@example.test',
+  productEvents: [
+    { ...page(n, null), name: 'REGISTERED', createdAt: at(hours + 0.1) },
+  ],
+});
+
+function report(
+  events: AcquisitionEvent[],
+  users: ReturnType<typeof account>[] = [],
+) {
+  const tx = {
+    $executeRawUnsafe: jest.fn().mockResolvedValue(0),
+    user: { findMany: jest.fn().mockResolvedValue(users) },
+    productEvent: {
+      findMany: jest.fn().mockResolvedValue(events),
+      findFirst: jest.fn().mockResolvedValue(null),
+    },
+  };
+  const prisma = {
+    $transaction: (fn: (value: typeof tx) => Promise<unknown>) => fn(tx),
+  };
+  return new EventsService(
+    prisma as unknown as PrismaService,
+    new ConfigService(),
+  ).funnel();
+}
+
+describe('Traffic quality and tag generator in the admin report', () => {
+  it('uses the same traffic filter for all public reports without erasing real signups', async () => {
+    const events = [
+      'bot',
+      'probe',
+      'unknown',
+      null,
+      'browser',
+      'browser',
+    ].flatMap((cls, n) => [
+      page(n, cls),
+      click(n, cls),
+      utility(n, TAG_GENERATOR_EVENTS.edit, cls),
+      utility(n, TAG_GENERATOR_EVENTS.csv, cls),
+    ]);
+    const result = await report(
+      [
+        ...events,
+        { ...click(4, 'probe'), isInternal: true },
+        { ...page(6), createdAt: at(-31 * 24) },
+        { ...page(7), createdAt: at(1) },
+        // A crawler sharing a UUID must not consume or taint its browser's actions.
+        page(5, 'bot'),
+        utility(5, TAG_GENERATOR_EVENTS.copy, 'bot'),
+        {
+          ...utility(5, TAG_HELPER_EVENTS.copy, 'probe'),
+          entityId: TAG_HELPER_PATH,
+        },
+        utility(5, TAG_GENERATOR_EVENTS.edit),
+        click(5),
+      ],
+      [account(5, -1), account(3, -1), account(4, -1)],
+    );
+    expect(result.trafficQuality).toEqual({
+      browser: 1,
+      internal: 1,
+      bot: 2,
+      probe: 1,
+      unknown: 1,
+      legacy: 1,
+    });
+    expect(result.traffic).toEqual([
+      { source: 'dsgners-coffee-tags', sessions: 1 },
+    ]);
+    expect(result.acquisition.totals).toMatchObject({
+      visitors: 1,
+      registered: 1,
+      tagHelperCopied: 0,
+    });
+    expect(result.stages[0].users).toBe(2);
+    expect(result.acquisition.unattributedRegistrations).toBe(1);
+    expect(result.interactions.rows).toHaveLength(1);
+    expect(result.interactions.rows[0]).toMatchObject({
+      visitors: 1,
+      registered: 1,
+    });
+    const counts = {
+      visitors: 1,
+      edited: 1,
+      copied: 0,
+      csvStarted: 1,
+      registerClicks: 1,
+      registered: 1,
+    };
+    expect(result.tagGenerator).toMatchObject({
+      totals: counts,
+      groups: [{ source: 'dsgners-coffee-tags', ...counts }],
+    });
+  });
+
+  it('separates actions, avoids manufactured visits and uses the visit source', async () => {
+    const result = await report(
+      [
+        page(1),
+        { ...page(2), source: 'google' },
+        { ...utility(1, TAG_GENERATOR_EVENTS.copy), source: 'referral' },
+        { ...utility(1, TAG_GENERATOR_EVENTS.edit), createdAt: at(-4) },
+        { ...utility(1, TAG_GENERATOR_EVENTS.csv), createdAt: at(1) },
+        { ...utility(2, TAG_GENERATOR_EVENTS.csv), entityId: TAG_HELPER_PATH },
+        { ...click(2), entityId: '/#landing_register' },
+        utility(3, TAG_GENERATOR_EVENTS.edit),
+        { ...page(3), entityId: '/' },
+        { ...page(4), attributionKind: null, landingPath: null },
+      ],
+      [account(2, -4)],
+    );
+    expect(result.tagGenerator.totals).toEqual({
+      visitors: 2,
+      edited: 0,
+      copied: 1,
+      csvStarted: 0,
+      registerClicks: 0,
+      registered: 0,
+    });
+    expect(result.tagGenerator.groups).toMatchObject([
+      { source: 'dsgners-coffee-tags', visitors: 1, copied: 1 },
+      { source: 'google', visitors: 1, copied: 0 },
+    ]);
+  });
+  it('links search guide visitors to the exact shortcut and a separately observed picker', async () => {
+    const guidePath = TAG_HELPER_PATH;
+    const guide = (n: number, source = 'google') => ({
+      ...page(n),
+      source,
+      landingPath: guidePath,
+      entityId: guidePath,
+      createdAt: at(-4),
+    });
+    const shortcut = (n: number) => ({
+      ...click(n),
+      entityId: guidePath + '#guide_tags_generator',
+    });
+    const result = await report([
+      guide(1),
+      shortcut(1),
+      shortcut(1),
+      { ...page(1), source: 'google', landingPath: guidePath },
+      guide(2),
+      shortcut(2),
+      page(2, 'probe'),
+      guide(3, 'yandex'),
+      page(3),
+      click(3),
+      guide(4, 'direct'),
+      shortcut(4),
+      page(4),
+      { ...guide(5), isInternal: true },
+      shortcut(5),
+      page(5),
+      { ...guide(6), landingPath: '/' },
+      shortcut(6),
+      page(6),
+      { ...guide(7), trafficClass: 'bot' },
+      shortcut(7),
+      page(7),
+    ]);
+    expect(result.tagGenerator.guideSearch).toEqual([
+      { source: 'google', visitors: 2, clicked: 2, opened: 1 },
+      { source: 'yandex', visitors: 1, clicked: 0, opened: 0 },
+    ]);
+  });
+  it('does not use a QA run as the first recorded visitor or click', async () => {
+    const result = await report([
+      page(1),
+      { ...click(1), isInternal: true },
+      page(2, 'bot'),
+      click(2, 'probe'),
+    ]);
+    expect(result.acquisition.trackingSince).toBeNull();
+    expect(result.interactions.trackingSince).toBeNull();
+    expect(result.tagGenerator.totals.visitors).toBe(0);
+  });
+});

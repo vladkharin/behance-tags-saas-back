@@ -64,6 +64,20 @@ const report = (
 ) => summarizeInteractions(events, users, internal, since, now);
 
 describe('Unique-browser CTA interactions', () => {
+  it('restricts the generator shortcut to the tag guide', () => {
+    const cta = 'guide_tags_generator';
+    expect(
+      validCtaPlacement('/guides/kak-pravilno-podbirat-tegi-na-behance', cta),
+    ).toBe(true);
+    for (const path of [
+      '/guides/other',
+      '/',
+      '/behance-tag-generator',
+      '/guides/kak-pravilno-podbirat-tegi-na-behance?qa=1',
+    ])
+      expect(validCtaPlacement(path, cta)).toBe(false);
+  });
+
   it('counts generator registrations once per browser and excludes internal traffic', () => {
     const path = '/behance-tag-generator';
     const cta = 'generator_register';

@@ -9,15 +9,15 @@ accounting revenue. Client-side source labels remain untrusted measurements.
 
 `POST /events/visit` accepts existing `visitorId` (UUID), `path`, and `source`, plus
 optional `landingPath` and boolean `internal`. Supported source labels are
-`direct`, `google`, `yandex`, `referral`, `campaign`, `dsgners`, `dsgners-case-presentation`, `dsgners-uiux-query-selection`, `behance`, `dprofile`. Paths are bounded to 200
+`direct`, `google`, `yandex`, `referral`, `campaign`, `dsgners`, `dsgners-case-presentation`, `dsgners-uiux-query-selection`, `dsgners-coffee-tags`, `behance`, `dprofile`. Paths are bounded to 200
 characters and the public `/`, `/tags[/slug]`, `/guides[/slug]`, `/plans`, `/help`,
 `/behance-tag-generator`, `/demo` and `/auth` routes. Full URLs, queries, fragments and email characters are
 rejected. No referrer URLs, UTM values, IPs, user agents, emails, passwords or OTPs
 are stored in ProductEvent metadata.
 
 Only new packets supplying a valid `landingPath` produce `attributionKind:
-observed-visit`. They use a separate `visit-v2:<visitorId>:<path>` dedupe key.
-Old packets retain NULL attribution metadata and their existing dedupe key;
+observed-visit`. See the public event keys below. Packets without a landing retain NULL attribution metadata.
+Existing keys are preserved, and
 existing rows are not relabelled, assigned invented landings, or backfilled.
 Multiple pageviews do not increase the visitor denominator.
 
@@ -64,12 +64,13 @@ Deploy backend support before the frontend starts sending the new category.
 
 ### Separate posting-pilot article sources
 
-Two additional exact marker combinations are classified separately:
+Three article campaigns have their own source labels.
 
 | Fixed source label | Exact campaign (with `utm_source=dsgners&utm_medium=article`) |
 | --- | --- |
 | `dsgners-case-presentation` | `beranked-case-presentation-202612` |
 | `dsgners-uiux-query-selection` | `beranked-uiux-query-selection-202612` |
+| `dsgners-coffee-tags` | `beranked-coffee-tags-202612` |
 
 All three keys must occur once with exact, case-sensitive values. Partial,
 duplicated, prefixed, suffixed and other campaign markings remain `campaign`. The
@@ -119,6 +120,52 @@ remain unchanged. No migration or backfill is needed. Deploy backend support
 before frontend and placing the marked link; support alone does not establish
 that a case has been published, any visits occurred or any payment was made.
 
+## Traffic filtering and picker analytics
+
+The maintenance runner adds the nullable ProductEvent field `trafficClass` in
+`20261215000000_event_traffic_class`. Deploy the API first. Rollback can leave
+the column in place. No backfill is required or reliable for past User-Agents.
+
+All four public event endpoints classify the request header on the server.
+They store only `browser`, `bot`, `probe` or `unknown`. The unique key is
+`public-v3:<trafficClass>:<name>:<attributionKind or legacy>:<visitorId>:<entityId>`.
+A bot cannot consume the browser key. Only explicit internal marks are sticky.
+Use `?beranked_qa=1` on the **first** page of manual tests in each browser
+profile. Mark scripted requests with `User-Agent: BeRanked-QA/1.0`.
+Classification is a heuristic. Scripts can imitate browsers.
+
+Use the protected `GET /admin/funnel` for current reporting. Summing
+`trafficQuality` returns the number of saved PAGE_VISIT observations in 30 days.
+Internal markers take priority, followed by legacy (NULL), bot, probe, unknown
+and browser. Only browser observations after internal exclusions enter traffic,
+acquisition, CTA and utility reports. Missing or excluded visits cannot establish
+observed signup attribution. Independent server account milestones remain
+available under the existing account exclusions.
+
+`POST /events/tag-generator` accepts the visit fields on
+`/behance-tag-generator` and one action. Each maps to a separate client-utility
+event with that fixed path. Tags, niches, clipboard payloads and CSV content
+stay in the browser.
+
+| Action | Event | Trigger |
+| --- | --- | --- |
+| edit | TAG_GENERATOR_EDITED | Category, project type or list changed by the visitor |
+| copy | TAG_GENERATOR_COPIED | Browser reported copy success |
+| csv | TAG_GENERATOR_CSV_STARTED | Browser download triggered, final save unknown |
+
+`tagGenerator.totals` and `groups` count distinct browser IDs with an observed
+picker visit in the window, grouped by the visit's first-touch category. Each
+action is independent and counted once after the visit. `registerClicks` uses
+the existing `generator_register` CTA. `registered` requires a subsequent
+server registration attributed to that same browser, regardless of signup route.
+
+`tagGenerator.guideSearch` splits Google and Yandex landings on the tag guide.
+The denominator requires an observed guide visit with the guide as landing.
+`clicked` requires the exact `guide_tags_generator` shortcut. `opened` requires
+both this click and an observed picker visit after the guide. The two requests
+can arrive in either order. The share is opened / visitors, undefined at zero.
+These are associations within a browser, with no causal guarantee.
+
 ## Internal and QA exclusion
 
 The backend excludes the existing default owner, owner aliases, ADMIN_EMAILS and
@@ -139,8 +186,8 @@ measurement identifier, never a security credential.
 
 `GET /admin/funnel` remains authenticated/admin-only and retains `since`,
 `trackingSince`, `traffic`, `stages`, and `paidUsers` for compatible clients.
-Those older fields include unversioned observations; `traffic.sessions` is a
-count of client identifiers, not people. The compatible paid counter excludes
+The traffic breakdown now includes only classified browser visits after QA exclusions.
+`traffic.sessions` counts distinct client identifiers per source. The compatible paid counter excludes
 explicit `robokassa-test` events but can still contain unclassified historical
 payment events. It must not be presented as verified live revenue.
 

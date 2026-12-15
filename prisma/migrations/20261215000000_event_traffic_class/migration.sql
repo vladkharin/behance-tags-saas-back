@@ -1,0 +1,1 @@
+ALTER TABLE "ProductEvent" ADD COLUMN IF NOT EXISTS "trafficClass" TEXT;

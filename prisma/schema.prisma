@@ -162,6 +162,7 @@ model ProductEvent {
   visitorId String?
   landingPath String?
   attributionKind String?
+  trafficClass String?
   isInternal Boolean @default(false)
   source String @default("server")
   dedupeKey String @unique

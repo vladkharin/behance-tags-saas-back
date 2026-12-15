@@ -14,6 +14,7 @@ describe('Admin funnel interaction projection', () => {
       createdAt: at(minute),
       source: 'direct',
       landingPath: '/',
+      trafficClass: 'browser',
       attributionKind: 'client-declared',
       isInternal: false,
     });
@@ -29,6 +30,7 @@ describe('Admin funnel interaction projection', () => {
       createdAt: at(minute),
       source: 'direct',
       landingPath: '/',
+      trafficClass: 'browser',
       attributionKind: 'client-click',
       isInternal,
     });

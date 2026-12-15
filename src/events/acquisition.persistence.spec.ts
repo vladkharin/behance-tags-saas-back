@@ -35,12 +35,13 @@ describe('Acquisition persistence boundaries', () => {
   it('keeps the first observed generator visit through a later registration', async () => {
     const { service, productEvent } = setup();
     const path = '/behance-tag-generator';
-    await service.visit(visitorId, path, 'google', path);
+    await service.visit(visitorId, path, 'google', path, false, 'browser');
     const visit = productEvent.createMany.mock.calls[0][0].data[0];
     expect(visit).toMatchObject({
       name: 'PAGE_VISIT',
       visitorId,
       entityId: path,
+      trafficClass: 'browser',
       landingPath: path,
       attributionKind: 'observed-visit',
     });
@@ -68,19 +69,26 @@ describe('Acquisition persistence boundaries', () => {
       attributionKind: 'observed-visit',
     });
   });
-  it('keeps old visit packets legacy and records a separate new v2 observation', async () => {
+  it('keeps old visit packets legacy and records a separate new browser observation', async () => {
     const { service, productEvent } = setup();
     await service.visit(visitorId, '/', 'direct');
-    await service.visit(visitorId, '/', 'google', '/guides/case');
+    await service.visit(
+      visitorId,
+      '/',
+      'google',
+      '/guides/case',
+      false,
+      'browser',
+    );
     expect(productEvent.createMany.mock.calls[0][0].data[0]).toMatchObject({
       attributionKind: null,
       landingPath: null,
-      dedupeKey: `visit:${visitorId}:/`,
+      dedupeKey: `public-v3:unknown:PAGE_VISIT:legacy:${visitorId}:/`,
     });
     expect(productEvent.createMany.mock.calls[1][0].data[0]).toMatchObject({
       attributionKind: 'observed-visit',
       landingPath: '/guides/case',
-      dedupeKey: `visit-v2:${visitorId}:/`,
+      dedupeKey: `public-v3:browser:PAGE_VISIT:observed-visit:${visitorId}:/`,
     });
   });
   it('marks existing rows after insert, even when dedupe skipped the marker, and remains sticky', async () => {
@@ -164,6 +172,7 @@ describe('Acquisition persistence boundaries', () => {
     ['dsgners', 'google'],
     ['dsgners-case-presentation', 'dsgners-uiux-query-selection'],
     ['dsgners-uiux-query-selection', 'dsgners-case-presentation'],
+    ['dsgners-coffee-tags', 'google'],
     ['google', 'dsgners-case-presentation'],
     ['google', 'dsgners-uiux-query-selection'],
     ['google', 'dsgners'],
@@ -176,7 +185,7 @@ describe('Acquisition persistence boundaries', () => {
     'keeps the first observed %s source over a later %s declaration',
     async (firstSource, declaredSource) => {
       const { service, productEvent } = setup();
-      await service.visit(visitorId, '/', firstSource, '/');
+      await service.visit(visitorId, '/', firstSource, '/', false, 'browser');
       expect(productEvent.createMany.mock.calls[0][0].data[0]).toMatchObject({
         name: 'PAGE_VISIT',
         source: firstSource,
@@ -212,6 +221,7 @@ describe('Acquisition persistence boundaries', () => {
           ([value]) => value as { where: { name?: string }; orderBy?: unknown },
         )
         .find((query) => query.where.name === 'PAGE_VISIT');
+      expect(pageQuery?.where).toMatchObject({ trafficClass: 'browser' });
       expect(pageQuery?.orderBy).toEqual([{ createdAt: 'asc' }, { id: 'asc' }]);
     },
   );
@@ -219,6 +229,7 @@ describe('Acquisition persistence boundaries', () => {
     'dsgners',
     'dsgners-case-presentation',
     'dsgners-uiux-query-selection',
+    'dsgners-coffee-tags',
     'dprofile',
   ])(
     'retains a %s declaration as fallback without inventing a visit or bypassing QA',
