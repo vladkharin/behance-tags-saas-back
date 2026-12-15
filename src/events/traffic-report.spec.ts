@@ -170,6 +170,86 @@ describe('Traffic quality and tag generator in the admin report', () => {
       { source: 'google', visitors: 1, copied: 0 },
     ]);
   });
+  it('deduplicates visitors per action in each mode and across modes including older clients', async () => {
+    const { edit, copy, csv } = TAG_GENERATOR_EVENTS;
+    const event = (n: number, name: string, mode: string) => ({
+      ...utility(n, name),
+      entityId: path + '#' + mode,
+    });
+    const result = await report([
+      page(1),
+      page(2),
+      page(3),
+      event(1, edit, 'description'),
+      event(1, edit, 'description'),
+      event(1, edit, 'manual'),
+      event(1, copy, 'manual'),
+      event(1, copy, 'manual'),
+      event(1, csv, 'example'),
+      event(1, csv, 'example'),
+      event(2, edit, 'description'),
+      event(2, copy, 'example'),
+      event(2, csv, 'manual'),
+      utility(1, edit),
+      utility(2, copy),
+      utility(3, csv),
+      click(3),
+    ]);
+    const totals = {
+      visitors: 3,
+      edited: 2,
+      copied: 2,
+      csvStarted: 3,
+      registerClicks: 1,
+      registered: 0,
+    };
+    expect(result.tagGenerator.totals).toEqual(totals);
+    expect(result.tagGenerator.groups).toEqual([
+      { source: 'dsgners-coffee-tags', ...totals },
+    ]);
+    expect(result.tagGenerator.modes).toEqual([
+      { mode: 'description', edited: 2, copied: 0, csvStarted: 0 },
+      { mode: 'manual', edited: 1, copied: 1, csvStarted: 1 },
+      { mode: 'example', edited: 0, copied: 1, csvStarted: 1 },
+    ]);
+  });
+
+  it('counts only observed external browser visits and rejects unrecognized, stale or unrelated mode events', async () => {
+    const action = (n: number) => ({
+      ...utility(n, TAG_GENERATOR_EVENTS.edit),
+      entityId: path + '#description',
+    });
+    const result = await report([
+      page(1),
+      page(2, 'bot'),
+      page(3),
+      { ...page(4), entityId: '/' },
+      page(5),
+      { ...action(1), createdAt: at(-4) },
+      { ...action(1), createdAt: at(1) },
+      { ...action(1), entityId: path + '#unknown' },
+      { ...action(1), entityId: path + '#example#manual' },
+      { ...action(1), attributionKind: 'client-click' },
+      { ...action(1), trafficClass: 'probe' },
+      action(2),
+      action(3),
+      { ...click(3), isInternal: true },
+      action(4),
+      { ...action(5), source: 'bad' },
+      { ...action(5), landingPath: '/invalid' },
+      action(6),
+    ]);
+    expect(result.tagGenerator.totals.edited).toBe(0);
+    expect(result.tagGenerator.modes).toEqual(
+      ['description', 'manual', 'example'].map((mode) => ({
+        mode,
+        edited: 0,
+        copied: 0,
+        csvStarted: 0,
+      })),
+    );
+  });
+
   it('links search guide visitors to the exact shortcut and a separately observed picker', async () => {
     const guidePath = TAG_HELPER_PATH;
     const guide = (n: number, source = 'google') => ({

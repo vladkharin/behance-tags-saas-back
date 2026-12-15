@@ -11,3 +11,17 @@ export const isTagGeneratorAction = (
 ): value is TagGeneratorAction =>
   typeof value === 'string' &&
   (TAG_GENERATOR_ACTIONS as readonly string[]).includes(value);
+
+export const TAG_GENERATOR_MODES = [
+  'description',
+  'manual',
+  'example',
+] as const;
+export type TagGeneratorMode = (typeof TAG_GENERATOR_MODES)[number];
+export const isTagGeneratorMode = (value: unknown): value is TagGeneratorMode =>
+  typeof value === 'string' &&
+  (TAG_GENERATOR_MODES as readonly string[]).includes(value);
+
+// Keep the existing identity for clients deployed before mode attribution.
+export const tagGeneratorEntity = (mode?: TagGeneratorMode) =>
+  mode === undefined ? TAG_GENERATOR_PATH : TAG_GENERATOR_PATH + '#' + mode;

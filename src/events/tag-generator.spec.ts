@@ -123,6 +123,52 @@ describe('Public picker telemetry', () => {
     );
   });
 
+  it('deduplicates within a mode and stores only an allowlisted suffix', async () => {
+    const { controller, productEvent } = setup();
+    const dto = await transform({
+      ...payload,
+      mode: 'private',
+      description: 'private',
+    });
+    for (const mode of [
+      undefined,
+      'description',
+      'manual',
+      'example',
+      'description',
+    ]) {
+      await controller.tagGenerator(dto, browser, mode);
+    }
+    const rows = productEvent.createMany.mock.calls.map(([v]) => v.data[0]);
+    expect(rows.map((row) => row.entityId)).toEqual(
+      ['', '#description', '#manual', '#example', '#description'].map(
+        (suffix) => TAG_GENERATOR_PATH + suffix,
+      ),
+    );
+    expect(new Set(rows.map((row) => row.dedupeKey)).size).toBe(4);
+    expect(rows[1].dedupeKey).toEqual(rows[4].dedupeKey);
+    expect(JSON.stringify(rows)).not.toContain('private');
+  });
+
+  it.each([
+    { mode: '' },
+    { mode: null },
+    { mode: ['manual'] },
+    { mode: ['manual', 'example'] },
+    { mode: 'description#manual' },
+    { mode: 'MANUAL' },
+    { mode: 'example ' },
+    { mode: 'private' },
+    { mode: {} },
+    { mode: 1 },
+  ])('rejects invalid mode queries %p before writing', async ({ mode }) => {
+    const { controller, productEvent } = setup();
+    await expect(
+      controller.tagGenerator(payload, browser, mode),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(productEvent.createMany).not.toHaveBeenCalled();
+  });
+
   it('validates direct calls before writing', async () => {
     const { service, productEvent } = setup();
     for (const [path, action] of [
