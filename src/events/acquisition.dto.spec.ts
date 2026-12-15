@@ -61,6 +61,39 @@ describe('Acquisition boundary DTOs', () => {
     ).rejects.toBeInstanceOf(BadRequestException);
   });
 
+  it.each([
+    '/behance-title-generator',
+    '/behance-description-generator',
+    '/behance-cover-checker',
+    '/behance-project-audit',
+    '/behance-competitor-analysis',
+  ])('keeps signup working for a cached tool at %s', async (path) => {
+    const pipe = new ValidationPipe({
+      whitelist: true,
+      transform: true,
+      transformOptions: { enableImplicitConversion: true },
+    });
+    const registration = (landing: string) =>
+      pipe.transform(
+        {
+          email: 'reader@example.test',
+          password: 'password',
+          acquisitionSource: 'dsgners-lookbook',
+          acquisitionLandingPath: landing,
+        },
+        { type: 'body', metatype: RegisterDto },
+      );
+    await expect(registration(path)).resolves.toMatchObject({
+      acquisitionLandingPath: path,
+      acquisitionSource: 'dsgners-lookbook',
+    });
+    for (const suffix of ['/', '/private', '?text=private', '#details']) {
+      await expect(registration(path + suffix)).rejects.toBeInstanceOf(
+        BadRequestException,
+      );
+    }
+  });
+
   it('accepts legacy clients and optional new client fields including campaign', async () => {
     expect(
       await validate(
@@ -126,6 +159,10 @@ describe('Acquisition boundary DTOs', () => {
       'dsgners-case-presentation',
       'dsgners-uiux-query-selection',
       'dsgners-coffee-tags',
+      'dsgners-lookbook',
+      'dprofile-lookbook',
+      'behance-lookbook',
+      'cyrillicdesign-lookbook',
       'behance',
       'dprofile',
     ]);
@@ -179,6 +216,10 @@ describe('Acquisition boundary DTOs', () => {
     });
     for (const source of [
       'DSGNERS',
+      'dsgners-lookbook-extra',
+      'behance-lookbook ',
+      'Dprofile-lookbook',
+      'cyrillicdesign-lookbook?private=1',
       'dsgners-case-presentation-extra',
       'prefix-dsgners-case-presentation',
       'dsgners-uiux-query-selection-extra',
