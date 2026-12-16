@@ -36,7 +36,11 @@ describe('AuthController', () => {
   });
 
   it('delegates registration to AuthService', async () => {
-    const dto = { email: 'new@example.com', name: 'New User' };
+    const dto = {
+      email: 'new@example.com',
+      name: 'New User',
+      password: 'synthetic-only-123',
+    };
     const res = await controller.register(dto);
     expect(res).toEqual({ message: 'Code sent' });
     expect(authService.register).toHaveBeenCalledWith(dto);
