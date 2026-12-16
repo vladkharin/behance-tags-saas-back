@@ -24,6 +24,12 @@ import {
 } from './billing.constants';
 import { PrismaService } from '../prisma/prisma.service';
 import { LavaService } from './lava.service';
+import {
+  WORKSHOP,
+  assertWorkshopPayment,
+  grantWorkshop,
+  reverseWorkshop,
+} from './workshop';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { CurrentUser } from '../common/decorators/user.decorator';
 import { CreatePaymentDto } from './dto/billing.dto';
@@ -47,7 +53,11 @@ export class BillingController {
     private configService: ConfigService,
   ) {}
 
-  private availableUsdFuel() {
+  private get workshopSales() {
+    return this.configService.get<string>('WORKSHOP_SALES_ENABLED') === '1';
+  }
+
+  private availableUsdOffers() {
     // Compare every configured ID before filtering on price or readiness.
     // Two aliases must disable both offers, even if only one would be ready.
     const normalized = (id: unknown) =>
@@ -57,13 +67,21 @@ export class BillingController {
         ({ envOfferKey }) => normalized(this.configService.get(envOfferKey)),
       ),
     );
-    const offers = USD_FUEL_CONFIG.map((sku) => ({
+    const offers = [
+      ...USD_FUEL_CONFIG,
+      {
+        target: WORKSHOP.targetName,
+        envOfferKey: WORKSHOP.envOfferKey,
+        priceUsd: WORKSHOP.price.USD,
+      } as const,
+    ].map((sku) => ({
       ...sku,
       offerId: this.configService.get<string>(sku.envOfferKey) ?? '',
     }));
-    return offers.filter(({ offerId, priceUsd }) => {
+    return offers.filter(({ offerId, priceUsd, target }) => {
       const key = normalized(offerId);
       return (
+        (target !== WORKSHOP.targetName || this.workshopSales) &&
         isUUID(offerId) &&
         !/^(?:0{8}-0{4}-0{4}-0{4}-0{12}|f{8}-f{4}-f{4}-f{4}-f{12})$/.test(
           key,
@@ -79,10 +97,56 @@ export class BillingController {
   @Get('availability')
   @Header('Cache-Control', 'no-store')
   availability() {
-    return { usdFuel: this.availableUsdFuel().map(({ target }) => target) };
+    const offers = this.availableUsdOffers();
+    let rub: number | null = null;
+    if (this.workshopSales) {
+      try {
+        this.robokassa.assertCheckoutReady();
+        rub = WORKSHOP.price.RUB;
+      } catch {
+        // One unavailable provider does not suppress independent offers.
+      }
+    }
+    return {
+      usdFuel: offers
+        .filter((o) => o.target !== WORKSHOP.targetName)
+        .map(({ target }) => target),
+      workshop: {
+        rub,
+        usd: offers.some((o) => o.target === WORKSHOP.targetName)
+          ? WORKSHOP.price.USD
+          : null,
+        days: WORKSHOP.days,
+      },
+    };
   }
 
   private checkout({ type, target, currency }: CreatePaymentDto) {
+    if (type === WORKSHOP.type) {
+      if (target !== WORKSHOP.targetName || !this.workshopSales)
+        throw new BadRequestException('Мастерская временно недоступна.');
+      if (currency === 'RUB') {
+        this.robokassa.assertCheckoutReady();
+        return {
+          provider: 'ROBOKASSA' as const,
+          amount: WORKSHOP.price.RUB,
+          label: WORKSHOP.label,
+        };
+      }
+      const offer =
+        currency === 'USD' &&
+        this.availableUsdOffers().find((o) => o.target === WORKSHOP.targetName);
+      if (!offer)
+        throw new BadRequestException(
+          'Оплата Мастерской в этой валюте недоступна.',
+        );
+      return {
+        provider: 'LAVA' as const,
+        amount: WORKSHOP.price.USD,
+        offerId: offer.offerId,
+        expectedProduct: WORKSHOP.product,
+      };
+    }
     if (currency === 'USD') {
       if (type === 'PLAN') {
         throw new BadRequestException(
@@ -91,8 +155,8 @@ export class BillingController {
       }
       const pack =
         type === 'FUEL' &&
-        this.availableUsdFuel().find((item) => item.target === target);
-      if (!pack)
+        this.availableUsdOffers().find((item) => item.target === target);
+      if (!pack || pack.target === WORKSHOP.targetName)
         throw new BadRequestException(
           'Пакет в USD недоступен. Обновите список пакетов.',
         );
@@ -221,7 +285,10 @@ export class BillingController {
       throw new BadRequestException('Неверные параметры пакета');
     // Already linked invoices remain payable if an offer is later disabled.
     const config = pack ?? catalogEntry(payment.type, payment.targetName);
-    if (!config) throw new BadRequestException('Неизвестный продукт заказа');
+    const workshop = payment.type === WORKSHOP.type;
+    if (workshop) assertWorkshopPayment(payment);
+    else if (!config)
+      throw new BadRequestException('Неизвестный продукт заказа');
     await this.prisma.$transaction(async (tx) => {
       // Only the winner of the conditional row update credits the immutable order owner.
       const claimed =
@@ -246,6 +313,15 @@ export class BillingController {
           });
         return;
       }
+      // A verified full refund can be delivered before the success callback.
+      // The payment row lock also serializes refund and settlement for this ID.
+      if (
+        workshop &&
+        (await tx.workshopRefund.findUnique({
+          where: { paymentId: payment.id },
+        }))
+      )
+        return;
       await tx.productEvent.createMany({
         data: [
           {
@@ -263,6 +339,7 @@ export class BillingController {
         ],
         skipDuplicates: true,
       });
+      if (!config) return grantWorkshop(tx, payment);
       await tx.user.update({
         where: { id: payment.userId },
         data: {
@@ -330,6 +407,39 @@ export class BillingController {
     return `OK${InvId}`;
   }
 
+  private async lavaRefund(body: Record<string, unknown>) {
+    const data = body.data;
+    if (!data || typeof data !== 'object' || Array.isArray(data))
+      return { status: 'ignored' };
+    const refund = data as Record<string, unknown>;
+    // Partial refunds and disputes require reconciliation with the merchant.
+    if (refund.refund_type !== 'full') return { status: 'ignored' };
+    const invoice = refund.parent_invoice_id;
+    const refundId = refund.refund_id;
+    if (
+      typeof body.event_id !== 'string' ||
+      !isUUID(body.event_id) ||
+      typeof invoice !== 'string' ||
+      !isUUID(invoice) ||
+      typeof refundId !== 'string' ||
+      !isUUID(refundId)
+    )
+      throw new BadRequestException('Неверные данные возврата');
+    const order = await this.prisma.payment.findUnique({
+      where: { externalId: invoice },
+    });
+    if (!order || order.provider !== 'LAVA' || order.externalId !== invoice)
+      throw new BadRequestException('Счёт не привязан к заказу');
+    if (order.type !== WORKSHOP.type) return { status: 'ignored' };
+    if (refund.currency !== 'USD')
+      throw new BadRequestException('Неверная валюта возврата');
+    this.checkAmount(order, refund.amount, refund.currency);
+    await this.prisma.$transaction((tx) =>
+      reverseWorkshop(tx, order, 'LAVA:' + refundId.toLowerCase()),
+    );
+    return { status: 'success' };
+  }
+
   @Post('lava/webhook')
   @HttpCode(200)
   async lavaWebhook(
@@ -349,6 +459,8 @@ export class BillingController {
       !crypto.timingSafeEqual(expected, received)
     )
       throw new UnauthorizedException();
+    if (body?.event_type === 'refund.success' && body.eventType === undefined)
+      return this.lavaRefund(body);
     // A redirect status or the first subscription charge is not a one-off
     // payment. Unknown event families are acknowledged without a mutation.
     if (

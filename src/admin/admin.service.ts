@@ -56,7 +56,7 @@ export class AdminService {
 
     // 1.2 Финансовые метрики
     const successfulPayments = await this.prisma.payment.findMany({
-      where: { status: 'SUCCESS' },
+      where: { status: 'SUCCESS', workshopRefund: null },
       select: { amount: true, currency: true, createdAt: true },
     });
 
@@ -103,6 +103,7 @@ export class AdminService {
     const recentPayments = await this.prisma.payment.findMany({
       where: {
         status: 'SUCCESS',
+        workshopRefund: null,
         createdAt: { gte: fourteenDaysAgo },
       },
       select: { amount: true, currency: true, createdAt: true },

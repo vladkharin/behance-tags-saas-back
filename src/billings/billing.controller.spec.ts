@@ -392,6 +392,258 @@ describe('Billing ownership and idempotency', () => {
     expect(prisma.payment.create).not.toHaveBeenCalled();
     expect(lava.createInvoice).not.toHaveBeenCalled();
   });
+  describe('Workshop sales and one-time settlement', () => {
+    const offer = 'ce200000-0000-4000-8000-000000000022';
+    const target = 'WORKSHOP_30D';
+    const usd = {
+      ...order,
+      targetName: target,
+      type: 'WORKSHOP',
+      currency: 'USD',
+      amount: 5,
+      provider: 'LAVA',
+      externalId: contractId,
+    };
+    const rub = { ...order, targetName: target, type: 'WORKSHOP', amount: 249 };
+    const notification = {
+      eventType: 'payment.success',
+      contractId,
+      status: 'completed',
+      currency: 'USD',
+      amount: 5,
+    };
+    const fullRefund = {
+      event_type: 'refund.success',
+      event_id: small,
+      data: {
+        refund_type: 'full',
+        refund_id: large,
+        parent_invoice_id: contractId,
+        amount: 5,
+        currency: 'USD',
+      },
+    };
+    const buy = (currency: 'RUB' | 'USD') =>
+      controller.createPayment(owner, {
+        type: 'WORKSHOP',
+        target,
+        expectedUserId: owner,
+        currency,
+      });
+    beforeEach(() => {
+      settings.WORKSHOP_SALES_ENABLED = '1';
+      settings.LAVA_OFFER_ID_WORKSHOP_30 = offer;
+      prisma.payment.findUnique.mockResolvedValue(usd);
+      prisma.workshopRefund = {
+        findUnique: jest.fn().mockResolvedValue(null),
+        createMany: jest.fn().mockResolvedValue({ count: 1 }),
+      };
+      prisma.workshopPass = {
+        findUnique: jest.fn().mockResolvedValue(null),
+        update: jest.fn(),
+      };
+      prisma.$queryRaw = jest
+        .fn()
+        .mockResolvedValue([{ start: new Date(1000), time: new Date(1000) }]);
+      prisma.$executeRaw = jest.fn().mockResolvedValue(1);
+    });
+    it.each([undefined, '', '0', 'true', ' 1'])(
+      'fails closed without explicit sales flag %#',
+      async (flag) => {
+        settings.WORKSHOP_SALES_ENABLED = flag;
+        expect(controller.availability().workshop).toEqual({
+          rub: null,
+          usd: null,
+          days: 30,
+        });
+        for (const c of ['RUB', 'USD'] as const)
+          await expect(buy(c)).rejects.toThrow(BadRequestException);
+        expect(prisma.payment.create).not.toHaveBeenCalled();
+      },
+    );
+    it.each([
+      'DAILY_FRESH',
+      'PRO_STREAM',
+      '500',
+      '2000',
+      'FUEL_USD_2000',
+      'FUEL_USD_4000',
+    ])('rejects offer aliases, including %s', async (sku) => {
+      settings['LAVA_OFFER_ID_' + sku] = ' ' + offer.toUpperCase() + ' ';
+      expect(controller.availability().workshop).toEqual({
+        rub: 249,
+        usd: null,
+        days: 30,
+      });
+      await expect(buy('USD')).rejects.toThrow(BadRequestException);
+      expect(prisma.payment.create).not.toHaveBeenCalled();
+    });
+    it('disables both duplicate active IDs and leaves the other currency independent', async () => {
+      settings.LAVA_OFFER_ID_WORKSHOP_30 = large;
+      expect(controller.availability()).toEqual({
+        usdFuel: ['FUEL_USD_2000'],
+        workshop: { rub: 249, usd: null, days: 30 },
+      });
+      settings.LAVA_OFFER_ID_WORKSHOP_30 = offer;
+      robo.assertCheckoutReady.mockImplementation(() => {
+        throw new Error('unavailable');
+      });
+      expect(controller.availability().workshop).toEqual({
+        rub: null,
+        usd: 5,
+        days: 30,
+      });
+      await expect(buy('RUB')).rejects.toThrow();
+      expect(prisma.payment.create).not.toHaveBeenCalled();
+    });
+    it.each([
+      ['FUEL', target, 'USD'],
+      ['FUEL', target, 'RUB'],
+      ['PLAN', target, 'RUB'],
+      ['WORKSHOP', '500', 'RUB'],
+      ['WORKSHOP', 'FUEL_USD_2000', 'USD'],
+      ['WORKSHOP', target, 'EUR'],
+    ] as const)('rejects mixed product %s/%s/%s', async (type, t, currency) => {
+      await expect(
+        controller.createPayment(owner, {
+          type,
+          target: t,
+          expectedUserId: owner,
+          currency: currency as 'RUB' | 'USD',
+        }),
+      ).rejects.toThrow(BadRequestException);
+      expect(prisma.payment.create).not.toHaveBeenCalled();
+    });
+    it('links each invoice at the catalog price only, without granting on creation', async () => {
+      expect(controller.availability()).toEqual({
+        usdFuel: ['FUEL_USD_2000', 'FUEL_USD_4000'],
+        workshop: { rub: 249, usd: 5, days: 30 },
+      });
+      prisma.payment.create
+        .mockResolvedValueOnce(rub)
+        .mockResolvedValueOnce(usd);
+      await buy('RUB');
+      await buy('USD');
+      expect(robo.generatePaymentUrl).toHaveBeenCalledWith(
+        owner,
+        249,
+        23,
+        'BeRanked Мастерская — история версий на 30 дней',
+        'owner@example.com',
+      );
+      expect(lava.createInvoice).toHaveBeenCalledWith(
+        'owner@example.com',
+        offer,
+        5,
+        'USD',
+        'BeRanked Workshop 30 days',
+      );
+      for (const row of [usd, rub]) {
+        expect(prisma.payment.create).toHaveBeenCalledWith({
+          data: {
+            amount: row.amount,
+            currency: row.currency,
+            provider: row.provider,
+            userId: owner,
+            type: 'WORKSHOP',
+            targetName: target,
+            status: 'PENDING',
+          },
+        });
+      }
+      expect(prisma.$executeRaw).not.toHaveBeenCalled();
+      expect(prisma.user.update).not.toHaveBeenCalled();
+    });
+    it.each([usd, rub])(
+      'honors previously issued $currency orders after sales stop, once',
+      async (payment) => {
+        settings.WORKSHOP_SALES_ENABLED = '0';
+        settings.LAVA_OFFER_ID_WORKSHOP_30 = undefined;
+        const send = () =>
+          payment.provider === 'LAVA'
+            ? controller.lavaWebhook(notification, basic)
+            : controller.robokassaResult({ ...callback, OutSum: '249.00' });
+        prisma.payment.findUnique
+          .mockResolvedValueOnce(payment)
+          .mockResolvedValue({ ...payment, status: 'SUCCESS' });
+        await send();
+        await send();
+        expect(prisma.$executeRaw).toHaveBeenCalledTimes(1);
+        expect(prisma.$executeRaw.mock.calls[0].slice(1, 5)).toEqual([
+          new Date(1000),
+          new Date(1000 + 720 * 3600000),
+          payment.id,
+          owner,
+        ]);
+        expect(prisma.productEvent.createMany).toHaveBeenCalledTimes(1);
+        expect(prisma.productEvent.createMany).toHaveBeenCalledWith({
+          data: [
+            {
+              name: 'PAYMENT_COMPLETED',
+              source: payment.provider === 'LAVA' ? 'lava' : 'robokassa-live',
+              userId: owner,
+              entityId: payment.id,
+              dedupeKey: 'payment:' + payment.id,
+            },
+          ],
+          skipDuplicates: true,
+        });
+        expect(prisma.user.update).not.toHaveBeenCalled();
+      },
+    );
+    it('rejects a matching provider amount if the stored SKU price is incorrect', async () => {
+      prisma.payment.findUnique.mockResolvedValue({ ...usd, amount: 2.99 });
+      await expect(
+        controller.lavaWebhook({ ...notification, amount: 2.99 }, basic),
+      ).rejects.toThrow(BadRequestException);
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+    });
+    it('ignores ambiguous, partial and unconfirmed reversals', async () => {
+      for (const body of [
+        { ...fullRefund, eventType: 'payment.success' },
+        { ...fullRefund, event_type: 'chargeback.initiated' },
+        { ...fullRefund, data: { ...fullRefund.data, refund_type: 'partial' } },
+      ]) {
+        expect(await controller.lavaWebhook(body, basic)).toEqual({
+          status: 'ignored',
+        });
+      }
+      await expect(controller.lavaWebhook(fullRefund, 'bad')).rejects.toThrow(
+        UnauthorizedException,
+      );
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+    });
+    it.each([
+      { refund_id: 42 },
+      { parent_invoice_id: small },
+      { amount: 4.99 },
+      { currency: 'RUB' },
+    ])('checks full refund details %#', async (values) => {
+      await expect(
+        controller.lavaWebhook(
+          { ...fullRefund, data: { ...fullRefund.data, ...values } },
+          basic,
+        ),
+      ).rejects.toThrow(BadRequestException);
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+    });
+    it('records an early full refund exactly once, blocking delayed success', async () => {
+      await controller.lavaWebhook(fullRefund, basic);
+      expect(prisma.workshopRefund.createMany).toHaveBeenCalledWith({
+        data: [{ paymentId: usd.id, reference: 'LAVA:' + large }],
+        skipDuplicates: true,
+      });
+      prisma.workshopRefund.findUnique.mockResolvedValue({
+        reference: 'LAVA:' + large,
+      });
+      await controller.lavaWebhook(fullRefund, basic);
+      await controller.lavaWebhook(notification, basic);
+      expect(prisma.workshopRefund.createMany).toHaveBeenCalledTimes(1);
+      expect(prisma.$executeRaw).not.toHaveBeenCalled();
+      expect(prisma.productEvent.createMany).not.toHaveBeenCalled();
+      expect(prisma.user.update).not.toHaveBeenCalled();
+    });
+  });
   describe('USD pack availability and checkout', () => {
     function buy(target: string) {
       return controller.createPayment(owner, {
@@ -408,6 +660,7 @@ describe('Billing ownership and idempotency', () => {
     }
     it('exposes just SKU strings, without config, auth, invoice or analytics', () => {
       expect(controller.availability()).toEqual({
+        workshop: { rub: null, usd: null, days: 30 },
         usdFuel: ['FUEL_USD_2000', 'FUEL_USD_4000'],
       });
       expect(lava.isAvailable.mock.calls).toEqual([
@@ -429,6 +682,7 @@ describe('Billing ownership and idempotency', () => {
       async (invalid) => {
         settings.LAVA_OFFER_ID_FUEL_USD_2000 = invalid;
         expect(controller.availability()).toEqual({
+          workshop: { rub: null, usd: null, days: 30 },
           usdFuel: ['FUEL_USD_4000'],
         });
         await expect(buy('FUEL_USD_2000')).rejects.toThrow(BadRequestException);
@@ -440,6 +694,7 @@ describe('Billing ownership and idempotency', () => {
       async (suffix) => {
         settings['LAVA_OFFER_ID_' + suffix] = ' ' + large.toUpperCase() + ' ';
         expect(controller.availability()).toEqual({
+          workshop: { rub: null, usd: null, days: 30 },
           usdFuel: ['FUEL_USD_2000'],
         });
         await expect(buy('FUEL_USD_4000')).rejects.toThrow(BadRequestException);
@@ -448,7 +703,10 @@ describe('Billing ownership and idempotency', () => {
     );
     it('blocks both duplicate IDs even with different casing', async () => {
       settings.LAVA_OFFER_ID_FUEL_USD_4000 = small.toUpperCase();
-      expect(controller.availability()).toEqual({ usdFuel: [] });
+      expect(controller.availability()).toEqual({
+        workshop: { rub: null, usd: null, days: 30 },
+        usdFuel: [],
+      });
       for (const key of ['FUEL_USD_2000', 'FUEL_USD_4000'])
         await expect(buy(key)).rejects.toThrow(BadRequestException);
       expect(lava.isAvailable).not.toHaveBeenCalled();
@@ -460,9 +718,15 @@ describe('Billing ownership and idempotency', () => {
         (id: string, amount: number) => id === large && amount === 7.98,
       );
       await expect(buy('FUEL_USD_2000')).rejects.toThrow(BadRequestException);
-      expect(controller.availability()).toEqual({ usdFuel: ['FUEL_USD_4000'] });
+      expect(controller.availability()).toEqual({
+        workshop: { rub: null, usd: null, days: 30 },
+        usdFuel: ['FUEL_USD_4000'],
+      });
       lava.isAvailable.mockReturnValue(false);
-      expect(controller.availability()).toEqual({ usdFuel: [] });
+      expect(controller.availability()).toEqual({
+        workshop: { rub: null, usd: null, days: 30 },
+        usdFuel: [],
+      });
       await expect(buy('FUEL_USD_4000')).rejects.toThrow(BadRequestException);
       noCheckout();
     });

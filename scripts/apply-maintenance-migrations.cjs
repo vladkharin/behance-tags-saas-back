@@ -14,6 +14,7 @@ const repairs = [
   '20261208000000_acquisition_attribution',
   '20261212000000_pending_project_handoff',
   '20261215000000_event_traffic_class',
+  '20261216160000_workshop_versions',
 ];
 const prisma = new PrismaClient();
 async function apply() {

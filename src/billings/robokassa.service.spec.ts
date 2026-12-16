@@ -2,6 +2,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { RobokassaService } from './robokassa.service';
 import { ConfigService } from '@nestjs/config';
 import * as crypto from 'crypto';
+import { WORKSHOP } from './workshop';
 import { FUEL_CONFIG, PLANS_CONFIG } from './billing.constants';
 
 describe('RobokassaService', () => {
@@ -52,6 +53,12 @@ describe('RobokassaService', () => {
 
   describe('Fiscal receipt at invoice creation', () => {
     const products = [
+      {
+        key: WORKSHOP.targetName,
+        config: { priceRub: WORKSHOP.price.RUB, label: WORKSHOP.label },
+        price: '249.00',
+        name: 'BeRanked Мастерская — история версий на 30 дней',
+      },
       {
         key: 'DAILY_FRESH',
         config: PLANS_CONFIG.DAILY_FRESH,
