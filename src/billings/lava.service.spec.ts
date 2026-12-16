@@ -1,99 +1,132 @@
-import { Test, TestingModule } from '@nestjs/testing';
-import { LavaService } from './lava.service';
 import { ConfigService } from '@nestjs/config';
+import { ServiceUnavailableException } from '@nestjs/common';
+import { LavaService } from './lava.service';
 import axios from 'axios';
 
 jest.mock('axios');
-const mockedAxios = axios as jest.Mocked<typeof axios>;
+const api = jest.mocked(axios);
+const offer = '20000000-0000-4000-8000-000000000001';
+const invoice = '20000000-0000-4000-8000-000000000002';
+const email = 'buyer@example.test';
+const env: Record<string, string> = {
+  LAVA_SECRET_KEY: 'synthetic-only',
+  LAVA_WEBHOOK_LOGIN: 'login',
+  LAVA_WEBHOOK_PASSWORD: 'pass',
+};
+const response = {
+  id: invoice,
+  status: 'new',
+  paymentUrl: 'https://pay.lava.top/synthetic',
+};
+const details = {
+  id: invoice,
+  status: 'NEW',
+  type: 'INVOICE',
+  receipt: { amount: 5.96, currency: 'USD' },
+};
+const make = (conf = env) =>
+  new LavaService({ get: (key: string) => conf[key] } as ConfigService);
+const create = (amount = 5.96, currency = 'USD', id = offer) =>
+  make().createInvoice(email, id, amount, currency);
 
-describe('LavaService', () => {
-  let service: LavaService;
-  let configService: any;
-
-  beforeEach(async () => {
-    configService = {
-      get: jest.fn((key: string) => {
-        if (key === 'LAVA_SECRET_KEY') return 'mock_lava_key';
-        if (key === 'LAVA_WEBHOOK_LOGIN') return 'webhook-login';
-        if (key === 'LAVA_WEBHOOK_PASSWORD') return 'webhook-password';
-        return null;
-      }),
-    };
-
-    const module: TestingModule = await Test.createTestingModule({
-      providers: [
-        LavaService,
-        { provide: ConfigService, useValue: configService },
-      ],
-    }).compile();
-
-    service = module.get<LavaService>(LavaService);
+describe('Lava.top ONE_TIME checkout', () => {
+  beforeEach(() => {
+    jest.resetAllMocks();
+    api.post.mockResolvedValue({ status: 201, data: response });
+    api.get.mockResolvedValue({ status: 200, data: details });
   });
-
-  afterEach(() => {
-    jest.clearAllMocks();
-  });
-
-  it('should be defined', () => {
-    expect(service).toBeDefined();
-  });
-
-  it('should call Lava API and return paymentUrl on success', async () => {
-    mockedAxios.post.mockResolvedValueOnce({
-      data: {
-        paymentUrl: 'https://pay.lava.top/invoice/12345',
-        id: 'inv_123',
-      },
-    });
-
-    const url = await service.createInvoice(
-      'buyer@example.com',
-      'offer_daily',
-      3.99,
-      'USD',
-    );
-
-    expect(mockedAxios.post).toHaveBeenCalledWith(
-      'https://gate.lava.top/api/v3/invoice',
-      {
-        email: 'buyer@example.com',
-        offerId: 'offer_daily',
-        amount: 3.99,
-        currency: 'USD',
-        periodicity: 'ONE_TIME',
-      },
-      expect.objectContaining({
-        timeout: 15000,
-        headers: expect.objectContaining({
-          'X-Api-Key': 'mock_lava_key',
-        }),
-      }),
-    );
-    expect(url).toEqual({
-      id: 'inv_123',
-      url: 'https://pay.lava.top/invoice/12345',
-    });
-  });
-
-  it.each(['LAVA_SECRET_KEY', 'LAVA_WEBHOOK_LOGIN', 'LAVA_WEBHOOK_PASSWORD'])(
-    'rejects invoice creation without %s before making an external request',
-    async (missing) => {
-      const configured = configService.get.getMockImplementation();
-      configService.get.mockImplementation((key: string) =>
-        key === missing ? undefined : configured(key),
+  it.each([5, 5.96, 7.98, 10000])(
+    'verifies the invoice for %s USD before exposing the link',
+    async (amount) => {
+      api.get.mockResolvedValue({
+        status: 200,
+        data: { ...details, receipt: { amount, currency: 'USD', fee: 0.1 } },
+      });
+      await expect(create(amount)).resolves.toEqual({
+        id: invoice,
+        url: response.paymentUrl,
+      });
+      const options = expect.objectContaining({
+        maxRedirects: 0,
+        headers: expect.objectContaining({ 'X-Api-Key': env.LAVA_SECRET_KEY }),
+      });
+      expect(api.post).toHaveBeenCalledWith(
+        'https://gate.lava.top/api/v3/invoice',
+        {
+          email,
+          offerId: offer,
+          currency: 'USD',
+          amount,
+          periodicity: 'ONE_TIME',
+        },
+        options,
       );
-      await expect(
-        service.createInvoice('buyer@example.com', 'offer_daily', 3.99, 'USD'),
-      ).rejects.toThrow('Оплата временно недоступна');
-      expect(mockedAxios.post).not.toHaveBeenCalled();
+      expect(api.get).toHaveBeenCalledWith(
+        'https://gate.lava.top/api/v2/invoices/' + invoice,
+        options,
+      );
     },
   );
-
-  it('should throw error when axios request fails', async () => {
-    mockedAxios.post.mockRejectedValueOnce(new Error('Network error'));
-
+  it.each(Object.keys(env))('fails closed without %s', async (key) => {
+    const s = make({ ...env, [key]: ' ' });
+    expect(s.isAvailable(offer, 5.96)).toBe(false);
+    await expect(s.createInvoice(email, offer, 5.96, 'USD')).rejects.toThrow(
+      ServiceUnavailableException,
+    );
+    expect(api.post).not.toHaveBeenCalled();
+  });
+  it.each([1.49, 3.99, 4.99, 5.001, 10000.01, NaN, Infinity, -5])(
+    'rejects invalid USD amount %s before the request',
+    async (amount) => {
+      expect(make().isAvailable(offer, amount)).toBe(false);
+      await expect(create(amount)).rejects.toThrow(ServiceUnavailableException);
+      expect(api.post).not.toHaveBeenCalled();
+    },
+  );
+  it('rejects an invalid offer, currency or buyer', async () => {
+    await expect(create(5.96, 'EUR')).rejects.toThrow();
+    await expect(create(5.96, 'USD', 'invalid')).rejects.toThrow();
     await expect(
-      service.createInvoice('buyer@example.com', 'offer_daily', 3.99, 'USD'),
-    ).rejects.toThrow('Network error');
+      make().createInvoice('', offer, 5.96, 'USD'),
+    ).rejects.toThrow();
+    expect(api.post).not.toHaveBeenCalled();
+  });
+  it.each([
+    { id: '../id' },
+    { status: 'completed' },
+    { paymentUrl: null },
+    { paymentUrl: 'http://pay.lava.top' },
+    { paymentUrl: 'https://pay.lava.top.other.test' },
+    { paymentUrl: 'https://other.test@pay.lava.top' },
+    { paymentUrl: 'javascript:void(0)' },
+  ])('rejects invalid invoice or link %#', async (overrides) => {
+    api.post.mockResolvedValueOnce({
+      status: 201,
+      data: { ...response, ...overrides },
+    });
+    await expect(create()).rejects.toThrow(ServiceUnavailableException);
+    expect(api.get).not.toHaveBeenCalled();
+  });
+  it.each([
+    { id: offer },
+    { type: 'SUBSCRIPTION_FIRST_INVOICE' },
+    { status: 'COMPLETED' },
+    { receipt: null },
+    { receipt: { amount: 596, currency: 'USD' } },
+    { receipt: { amount: 5.96, currency: 'EUR' } },
+  ])('rejects mismatched details %#', async (overrides) => {
+    api.get.mockResolvedValueOnce({
+      status: 200,
+      data: { ...details, ...overrides },
+    });
+    await expect(create()).rejects.toThrow(ServiceUnavailableException);
+  });
+  it('does not retry or leak credentials on error', async () => {
+    api.post.mockRejectedValueOnce(new Error(env.LAVA_SECRET_KEY));
+    await expect(create()).rejects.toThrow(
+      'Не удалось проверить счёт Lava.top',
+    );
+    expect(api.post).toHaveBeenCalledTimes(1);
+    expect(api.get).not.toHaveBeenCalled();
   });
 });

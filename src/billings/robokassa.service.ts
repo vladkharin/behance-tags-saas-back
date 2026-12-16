@@ -13,19 +13,63 @@ export class RobokassaService {
 
   constructor(private config: ConfigService) {}
 
-  private get isTest() {
-    return this.config.get<string>('ROBO_IS_TEST') === '1';
+  private get isTest(): boolean {
+    const mode = this.config.get<string>('ROBO_IS_TEST');
+    if (mode === '0') return false;
+    const env = this.config.get<string>('NODE_ENV') ?? process.env.NODE_ENV;
+    if (
+      mode === '1' &&
+      process.env.NODE_ENV !== 'production' &&
+      (env === 'test' || env === 'development')
+    )
+      return true;
+    throw new ServiceUnavailableException('Оплата временно недоступна');
   }
 
-  private get passwords() {
-    const p1 = this.isTest
-      ? this.config.get<string>('ROBO_TEST_PASSWORD_1')
-      : this.config.get<string>('ROBO_PASSWORD_1');
-    const p2 = this.isTest
-      ? this.config.get<string>('ROBO_TEST_PASSWORD_2')
-      : this.config.get<string>('ROBO_PASSWORD_2');
+  private credentials() {
+    const test = this.isTest;
+    const live1 = this.config.get<string>('ROBO_PASSWORD_1');
+    const live2 = this.config.get<string>('ROBO_PASSWORD_2');
+    const test1 = this.config.get<string>('ROBO_TEST_PASSWORD_1');
+    const test2 = this.config.get<string>('ROBO_TEST_PASSWORD_2');
+    const p1 = test ? test1 : live1;
+    const p2 = test ? test2 : live2;
+    const opposite = test ? [live1, live2] : [test1, test2];
+    if (
+      !p1?.trim() ||
+      !p2?.trim() ||
+      p1 === p2 ||
+      opposite.includes(p1) ||
+      opposite.includes(p2)
+    )
+      throw new ServiceUnavailableException('Оплата временно недоступна');
+    return { test, p1, p2 };
+  }
 
-    return { p1, p2 };
+  // Check before allocating an order number. Do not expose credentials.
+  assertCheckoutReady(): void {
+    this.credentials();
+    if (!this.config.get<string>('ROBO_MERCHANT_LOGIN')?.trim())
+      throw new ServiceUnavailableException('Оплата временно недоступна');
+  }
+
+  acceptsResultMode(
+    body: Record<string, unknown>,
+    query: Record<string, unknown>,
+  ): boolean {
+    const test = this.isTest;
+    // ResultURL does not require the marker. It may veto an inconsistent
+    // notification, but must never choose the password used to verify it.
+    const markers = [...Object.entries(body), ...Object.entries(query)].filter(
+      ([name]) => /^istest(?:$|\[)/i.test(name),
+    );
+    if (!markers.length) return true;
+    if (markers.length !== 1 || markers[0][0].toLowerCase() !== 'istest')
+      return false;
+    const value = markers[0][1];
+    return test
+      ? value === '1' || value === 1
+      : value === '0' || value === 0 || value === '';
   }
 
   // Генерация ссылки на оплату
@@ -37,8 +81,8 @@ export class RobokassaService {
     email?: string,
   ) {
     const login = this.config.get<string>('ROBO_MERCHANT_LOGIN');
-    const { p1, p2 } = this.passwords;
-    if (!login || !p1 || !p2) {
+    const { test, p1 } = this.credentials();
+    if (!login?.trim()) {
       throw new ServiceUnavailableException('Оплата временно недоступна');
     }
 
@@ -69,10 +113,6 @@ export class RobokassaService {
       .update(signatureSource)
       .digest('hex');
 
-    this.logger.log(
-      `[Robokassa] Генерирую ссылку для User: ${userId}, InvId: ${invId}`,
-    );
-
     const params = new URLSearchParams({
       MerchantLogin: login,
       OutSum: outSum,
@@ -82,7 +122,7 @@ export class RobokassaService {
       SignatureValue: signature,
       shp_userId: userId,
     });
-    if (this.isTest) params.set('isTest', '1');
+    if (test) params.set('IsTest', '1');
     if (email) params.set('Email', email);
 
     // Query serialization is the second encoding layer: %7B becomes %257B.
@@ -97,7 +137,7 @@ export class RobokassaService {
     receivedSig: string,
     userId: string,
   ): boolean {
-    const { p2 } = this.passwords;
+    const { p2 } = this.credentials();
     if (!receivedSig || !p2) {
       this.logger.error(
         '[Robokassa Webhook] Отсутствует подпись или пароль #2',

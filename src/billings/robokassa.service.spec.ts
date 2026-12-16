@@ -33,6 +33,17 @@ describe('RobokassaService', () => {
     service = module.get<RobokassaService>(RobokassaService);
   });
 
+  function override(values: Record<string, string | undefined>) {
+    const configured = config.get.getMockImplementation()!;
+    config.get.mockImplementation((key) =>
+      Object.hasOwn(values, key) ? values[key] : configured(key),
+    );
+  }
+  const testPasswords = {
+    ROBO_TEST_PASSWORD_1: 'test-pass1',
+    ROBO_TEST_PASSWORD_2: 'test-pass2',
+  };
+
   interface FiscalReceipt {
     items: Array<{ name: string; quantity: number; sum: number; tax: string }>;
   }
@@ -108,7 +119,9 @@ describe('RobokassaService', () => {
         expect(receipt).not.toHaveProperty('sno');
         expect(name.length).toBeLessThanOrEqual(100); // Description is stricter than Receipt's 128.
         expect(params.get('SignatureValue')).toBe(signQuery(params));
-        expect(params.has('isTest')).toBe(false);
+        expect(
+          [...params.keys()].some((key) => key.toLowerCase() === 'istest'),
+        ).toBe(false);
         expect(params.has('IsWithoutFreeSale')).toBe(false);
       },
     );
@@ -191,29 +204,115 @@ describe('RobokassaService', () => {
       expect(signQuery(ownerParams)).not.toBe(original);
     });
 
-    it('uses test credentials for the receipt signature only when test mode is configured', () => {
-      const configured = config.get.getMockImplementation()!;
-      config.get.mockImplementation(
-        (key: string) =>
-          ({
-            ROBO_IS_TEST: '1',
-            ROBO_TEST_PASSWORD_1: 'test-pass1',
-            ROBO_TEST_PASSWORD_2: 'test-pass2',
-          })[key] ?? configured(key),
-      );
+    it.each(products)(
+      'uses exactly IsTest=1 and signs the itemized test receipt for $key',
+      ({ config: product, price, name }) => {
+        override({ ...testPasswords, ROBO_IS_TEST: '1' });
+        const params = new URL(
+          service.generatePaymentUrl(
+            'test-owner',
+            product.priceRub,
+            126,
+            product.label,
+            'payer@example.test',
+          ),
+        ).searchParams;
+        expect(
+          [...params.entries()].filter(
+            ([key]) => key.toLowerCase() === 'istest',
+          ),
+        ).toEqual([['IsTest', '1']]);
+        expect(params.get('OutSum')).toBe(price);
+        expect(params.get('Email')).toBe('payer@example.test');
+        expect(decodeReceipt(params.get('Receipt')!)).toEqual({
+          items: [{ name, quantity: 1, sum: Number(price), tax: 'none' }],
+        });
+        expect(params.get('SignatureValue')).toBe(
+          signQuery(params, 'test-pass1'),
+        );
+        expect(params.get('SignatureValue')).not.toBe(
+          signQuery(params, 'pass1'),
+        );
+      },
+    );
+
+    it('allows isolated testing without any live passwords', () => {
+      override({
+        ...testPasswords,
+        ROBO_IS_TEST: '1',
+        ROBO_PASSWORD_1: undefined,
+        ROBO_PASSWORD_2: undefined,
+      });
       const params = new URL(
-        service.generatePaymentUrl(
-          'test-owner',
-          390,
-          126,
-          PLANS_CONFIG.DAILY_FRESH.label,
-        ),
+        service.generatePaymentUrl('owner', 149, 128, 'Test'),
       ).searchParams;
-      expect(params.get('isTest')).toBe('1');
+      expect(params.get('IsTest')).toBe('1');
       expect(params.get('SignatureValue')).toBe(
         signQuery(params, 'test-pass1'),
       );
-      expect(params.get('SignatureValue')).not.toBe(signQuery(params, 'pass1'));
+    });
+
+    it.each(['', undefined, 'true', 'false', '2', '1 ', ' 0'])(
+      'does not infer a mode from %s',
+      (mode) => {
+        override({ ...testPasswords, ROBO_IS_TEST: mode });
+        expect(() =>
+          service.generatePaymentUrl('owner', 390, 1, 'Plan'),
+        ).toThrow('Оплата временно недоступна');
+        expect(() =>
+          service.verifySignature('390', '1', 'sig', 'owner'),
+        ).toThrow('Оплата временно недоступна');
+      },
+    );
+
+    it.each([
+      { ROBO_TEST_PASSWORD_1: undefined },
+      { ROBO_TEST_PASSWORD_2: '' },
+      { ROBO_TEST_PASSWORD_1: 'pass1' },
+      { ROBO_TEST_PASSWORD_1: 'pass2' },
+      { ROBO_TEST_PASSWORD_2: 'pass1' },
+      { ROBO_TEST_PASSWORD_2: 'pass2' },
+      { ROBO_TEST_PASSWORD_2: 'test-pass1' },
+      { NODE_ENV: 'production' },
+      { NODE_ENV: 'unknown' },
+    ])(
+      'requires an isolated environment and a separate test pair %#',
+      (changes) => {
+        override({ ...testPasswords, ROBO_IS_TEST: '1', ...changes });
+        expect(() =>
+          service.generatePaymentUrl('owner', 390, 1, 'Plan'),
+        ).toThrow('Оплата временно недоступна');
+        expect(() =>
+          service.verifySignature('390', '1', 'sig', 'owner'),
+        ).toThrow('Оплата временно недоступна');
+      },
+    );
+
+    it('forbids testing in a production process even if config claims a test environment', () => {
+      const previous = process.env.NODE_ENV;
+      try {
+        process.env.NODE_ENV = 'production';
+        override({ ...testPasswords, ROBO_IS_TEST: '1', NODE_ENV: 'test' });
+        expect(() =>
+          service.generatePaymentUrl('owner', 390, 1, 'Plan'),
+        ).toThrow('Оплата временно недоступна');
+        expect(() =>
+          service.verifySignature('390', '1', 'sig', 'owner'),
+        ).toThrow('Оплата временно недоступна');
+      } finally {
+        if (previous === undefined) delete process.env.NODE_ENV;
+        else process.env.NODE_ENV = previous;
+      }
+    });
+
+    it('does not let a live store load a callback key reused for tests', () => {
+      override({ ...testPasswords, ROBO_TEST_PASSWORD_2: 'pass2' });
+      expect(() => service.assertCheckoutReady()).toThrow(
+        'Оплата временно недоступна',
+      );
+      expect(() => service.verifySignature('390', '1', 'sig', 'owner')).toThrow(
+        'Оплата временно недоступна',
+      );
     });
 
     it.each([NaN, Infinity, -1, 0, 1e-9, 3.999])(
