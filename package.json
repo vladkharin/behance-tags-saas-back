@@ -115,6 +115,9 @@
     "test-exclude": {
       "minimatch": "^11.0.10"
     },
-    "puppeteer-extra-plugin-user-data-dir": "$puppeteer-extra-plugin-user-data-dir"
+    "puppeteer-extra-plugin-user-data-dir": "$puppeteer-extra-plugin-user-data-dir",
+    "bullmq": {
+      "semver": "7.8.6"
+    }
   }
 }
