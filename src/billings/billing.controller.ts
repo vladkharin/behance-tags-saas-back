@@ -53,6 +53,17 @@ export class BillingController {
       ? catalog[target]
       : undefined;
     if (!config) throw new BadRequestException('Неверный тариф или пакет');
+    // The configured plan offers are subscriptions. The site sells 30-day
+    // passes. Do not send ONE_TIME or override the price of a subscription.
+    // Keep existing linked invoice callbacks independent of new checkout.
+    if (currency === 'USD' && type === 'PLAN') {
+      throw new BadRequestException(
+        'Оплата тарифов в USD временно недоступна. Выберите RUB и подтвердите сумму заново.',
+      );
+    }
+    if (currency !== 'RUB' && currency !== 'USD') {
+      throw new BadRequestException('Нет цены для выбранной валюты');
+    }
     const offerId =
       currency === 'RUB'
         ? undefined

@@ -66,6 +66,9 @@ describe('Billing ownership and idempotency', () => {
           LAVA_WEBHOOK_LOGIN: 'login',
           LAVA_WEBHOOK_PASSWORD: 'secret',
           LAVA_OFFER_ID_DAILY_FRESH: 'offer',
+          LAVA_OFFER_ID_PRO_STREAM: 'offer-pro',
+          LAVA_OFFER_ID_500: 'fuel-small',
+          LAVA_OFFER_ID_2000: 'fuel-large',
         })[key],
     };
     controller = new BillingController(prisma, robo, lava, config);
@@ -199,21 +202,45 @@ describe('Billing ownership and idempotency', () => {
       data: { tagBalance: { increment: 2000 } },
     });
   });
-  it('links a Lava invoice to the order before returning its URL', async () => {
+  it.each(['DAILY_FRESH', 'PRO_STREAM'])(
+    'blocks USD plan %s before persisting an order or contacting a gateway',
+    async (target) => {
+      await expect(controller.createPayment(owner, {
+        expectedUserId: owner, type: 'PLAN', target, currency: 'USD',
+      })).rejects.toThrow('Оплата тарифов в USD');
+      expect(prisma.payment.create).not.toHaveBeenCalled();
+      expect(lava.createInvoice).not.toHaveBeenCalled();
+      expect(robo.generatePaymentUrl).not.toHaveBeenCalled();
+    },
+  );
+  it('never falls back to the USD price for another currency', async () => {
+    await expect(controller.createPayment(owner, {
+      expectedUserId: owner, type: 'FUEL', target: '500',
+      currency: 'EUR' as never,
+    })).rejects.toThrow(BadRequestException);
+    expect(prisma.payment.create).not.toHaveBeenCalled();
+    expect(lava.createInvoice).not.toHaveBeenCalled();
+  });
+  it.each([
+    ['500', 1.49, 'fuel-small'],
+    ['2000', 3.99, 'fuel-large'],
+  ] as const)('links a USD invoice to fuel pack %s before returning its URL', async (target, amount, offer) => {
     prisma.payment.create.mockResolvedValue({
-      ...order,
-      provider: 'LAVA',
-      amount: 3.99,
-      currency: 'USD',
+      ...order, type: 'FUEL', targetName: target, provider: 'LAVA',
+      amount, currency: 'USD',
     });
-    expect(
-      await controller.createPayment(owner, {
-        expectedUserId: owner,
-        target: 'DAILY_FRESH',
-        type: 'PLAN',
-        currency: 'USD',
+    expect(await controller.createPayment(owner, {
+      expectedUserId: owner, target, type: 'FUEL', currency: 'USD',
+    })).toEqual({ url: 'https://lava.top/pay' });
+    expect(prisma.payment.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        amount, currency: 'USD', provider: 'LAVA', userId: owner,
+        type: 'FUEL', targetName: target,
       }),
-    ).toEqual({ url: 'https://lava.top/pay' });
+    });
+    expect(lava.createInvoice).toHaveBeenCalledWith(
+      'owner@example.com', offer, amount, 'USD',
+    );
     expect(prisma.payment.update).toHaveBeenCalledWith({
       where: { id: order.id },
       data: { externalId: 'invoice-1' },
