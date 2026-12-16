@@ -10,6 +10,14 @@ import {
   TAG_GENERATOR_EVENTS,
   TAG_GENERATOR_PATH,
 } from './tag-generator';
+import {
+  CASE_TOOL_EVENTS,
+  caseToolEntity,
+  isCaseToolAction,
+  isCaseToolMode,
+  isCaseToolPath,
+  summarizeCaseTools,
+} from './case-tool';
 import { summarizeInteractions, validCtaPlacement } from './interactions';
 import {
   isTagHelperAction,
@@ -50,6 +58,7 @@ export type Milestone =
   | 'CTA_CLICK'
   | 'TAG_HELPER_PREPARED'
   | 'TAG_HELPER_COPIED'
+  | (typeof CASE_TOOL_EVENTS)[keyof typeof CASE_TOOL_EVENTS]
   | (typeof TAG_GENERATOR_EVENTS)[keyof typeof TAG_GENERATOR_EVENTS];
 
 // A cohort is new accounts with a recorded registration. Background scans are
@@ -464,6 +473,40 @@ export class EventsService {
     );
   }
 
+  async caseTool(
+    rawVisitorId: string,
+    path: string,
+    source: string,
+    action: string,
+    mode: unknown,
+    landingPath?: string,
+    internal = false,
+    trafficClass: TrafficClass = 'unknown',
+  ) {
+    const visitorId = cleanVisitor(rawVisitorId);
+    if (
+      !visitorId ||
+      !isCaseToolPath(path) ||
+      !isCaseToolAction(path, action) ||
+      !isCaseToolMode(mode) ||
+      !validSource(source) ||
+      (landingPath != null && !cleanLanding(landingPath))
+    )
+      throw new BadRequestException('Некорректное событие помощника');
+    return this.observe(
+      {
+        name: CASE_TOOL_EVENTS[action],
+        visitorId,
+        entityId: caseToolEntity(path, mode),
+        source,
+        landingPath: cleanLanding(landingPath),
+        attributionKind: 'client-utility',
+        trafficClass,
+      },
+      internal,
+    );
+  }
+
   async funnel() {
     const now = new Date(),
       since = new Date(now.getTime() - 30 * 86400000);
@@ -504,6 +547,10 @@ export class EventsService {
                 { name: TAG_HELPER_EVENTS.prepare },
                 { name: TAG_HELPER_EVENTS.copy },
                 { name: { in: Object.values(TAG_GENERATOR_EVENTS) } },
+                {
+                  name: { in: Object.values(CASE_TOOL_EVENTS) },
+                  createdAt: { gte: since },
+                },
                 { isInternal: true },
               ],
             },
@@ -599,6 +646,12 @@ export class EventsService {
           since,
           trafficQuality: summarizeTrafficQuality(
             observations,
+            internalVisitors,
+            since,
+            now,
+          ),
+          caseTools: summarizeCaseTools(
+            browserEvents,
             internalVisitors,
             since,
             now,

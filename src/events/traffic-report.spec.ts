@@ -72,6 +72,405 @@ function report(
 }
 
 describe('Traffic quality and tag generator in the admin report', () => {
+  it('measures title results per mode and visitor only after a real tool visit', async () => {
+    const tool = '/behance-title-generator';
+    const visit = (n: number) => ({
+      ...page(n),
+      entityId: tool,
+      landingPath: tool,
+      source: 'dprofile-lookbook',
+    });
+    const action = (n: number, name: string, mode = 'custom') => ({
+      ...utility(n, 'CASE_TOOL_' + name),
+      entityId: tool + '#' + mode,
+    });
+    const result = await report([
+      action(1, 'GENERATED'),
+      visit(1),
+      visit(1),
+      visit(2),
+      action(1, 'GENERATED'),
+      action(1, 'COPIED'),
+      action(1, 'COPIED'),
+      action(1, 'SAVED'),
+      action(1, 'GENERATED', 'example'),
+      action(1, 'TO_TAGS', 'example'),
+      action(2, 'GENERATED'),
+      action(2, 'TO_TAGS'),
+      action(2, 'SAVED', 'example'),
+      // Missing visit, unrelated tool or malformed action.
+      page(3),
+      action(3, 'SAVED'),
+      action(4, 'SAVED'),
+      action(2, 'COPIED', 'other'),
+      { ...action(2, 'COPIED'), entityId: path + '#custom' },
+      { ...action(2, 'COPIED'), attributionKind: 'client-click' },
+      { ...action(2, 'COPIED'), source: 'private' },
+      { ...action(2, 'COPIED'), createdAt: at(-4) },
+      { ...action(2, 'COPIED'), createdAt: at(1) },
+      // QA applies to the whole visitor. Bot/probe status applies to one request.
+      { ...visit(5), trafficClass: 'bot' },
+      action(5, 'SAVED'),
+      { ...action(2, 'COPIED'), trafficClass: 'probe' },
+      visit(6),
+      action(6, 'SAVED'),
+      { ...click(6), isInternal: true },
+      { ...visit(7), createdAt: at(-31 * 24) },
+      action(7, 'GENERATED'),
+      { ...visit(8), landingPath: null },
+      action(8, 'GENERATED'),
+    ]);
+    expect(result.caseTools[0]).toEqual({
+      path: tool,
+      visitors: 2,
+      modes: [
+        {
+          mode: 'custom',
+          activeVisitors: 2,
+          generated: 2,
+          copied: 1,
+          saved: 1,
+          toTags: 1,
+          toDescription: 0,
+        },
+        {
+          mode: 'example',
+          activeVisitors: 2,
+          generated: 1,
+          copied: 0,
+          saved: 1,
+          toTags: 1,
+          toDescription: 0,
+        },
+      ],
+    });
+    expect(result.caseTools[1].visitors).toBe(0);
+    expect(result.tagGenerator.totals).toMatchObject({
+      visitors: 1,
+      edited: 0,
+      copied: 0,
+    });
+  });
+  it('keeps handoffs separate from arrivals and counts external browsers uniquely per tool and mode', async () => {
+    const title = '/behance-title-generator';
+    const description = '/behance-description-generator';
+    const visit = (n: number, tool = description) => ({
+      ...page(n),
+      entityId: tool,
+      landingPath: title,
+    });
+    const action = (
+      n: number,
+      name: string,
+      tool = description,
+      mode = 'custom',
+    ) => ({
+      ...utility(n, 'CASE_TOOL_' + name),
+      entityId: tool + '#' + mode,
+      landingPath: title,
+    });
+    const download = (n: number) => action(n, 'DOWNLOAD_STARTED');
+    const result = await report([
+      visit(1, title),
+      action(1, 'TO_DESCRIPTION', title),
+      action(1, 'TO_DESCRIPTION', title),
+      visit(1),
+      visit(1),
+      action(1, 'GENERATED'),
+      download(1),
+      download(1),
+      action(1, 'COPIED'),
+      action(1, 'SAVED'),
+      action(1, 'TO_TAGS'),
+      action(1, 'GENERATED', description, 'example'),
+      action(1, 'DOWNLOAD_STARTED', description, 'example'),
+      visit(2, title),
+      action(2, 'TO_DESCRIPTION', title, 'example'),
+      download(2),
+      visit(3),
+      action(3, 'COPIED'),
+      action(3, 'COPIED'),
+      // Wrong-tool events cannot manufacture an active visitor.
+      visit(4),
+      action(4, 'TO_DESCRIPTION'),
+      visit(4, title),
+      action(4, 'DOWNLOAD_STARTED', title),
+      visit(5),
+      download(5),
+      { ...visit(5, title), isInternal: true },
+      { ...visit(6), trafficClass: 'bot' },
+      download(6),
+      visit(7),
+      { ...download(7), trafficClass: 'probe' },
+      { ...download(7), trafficClass: 'bot' },
+      { ...download(7), createdAt: at(-5) },
+      { ...download(7), landingPath: '/private' },
+    ]);
+    expect(result.caseTools.slice(0, 2)).toEqual([
+      {
+        path: title,
+        visitors: 3,
+        modes: ['custom', 'example'].map((mode) => ({
+          mode,
+          activeVisitors: 1,
+          generated: 0,
+          copied: 0,
+          saved: 0,
+          toTags: 0,
+          toDescription: 1,
+        })),
+      },
+      {
+        path: description,
+        visitors: 4,
+        modes: [
+          {
+            mode: 'custom',
+            activeVisitors: 2,
+            generated: 1,
+            copied: 2,
+            saved: 1,
+            toTags: 1,
+            downloadStarted: 1,
+          },
+          {
+            mode: 'example',
+            activeVisitors: 1,
+            generated: 1,
+            copied: 0,
+            saved: 0,
+            toTags: 0,
+            downloadStarted: 1,
+          },
+        ],
+      },
+    ]);
+    expect(result.tagGenerator.totals.visitors).toBe(0);
+    expect(result.acquisition.totals.visitors).toBe(5);
+  });
+  it('counts completed cover actions per browser and mode, excluding QA, bots and invalid observations', async () => {
+    const cover = '/behance-cover-checker';
+    const visit = (n: number) => ({
+      ...page(n),
+      entityId: cover,
+      landingPath: cover,
+    });
+    const action = (n: number, name: string, mode = 'custom') => ({
+      ...utility(n, 'CASE_TOOL_' + name),
+      entityId: cover + '#' + mode,
+      landingPath: cover,
+    });
+    const result = await report([
+      visit(1),
+      visit(1),
+      action(1, 'CHECKED'),
+      action(1, 'CHECKED'),
+      action(1, 'RECHECKED'),
+      action(1, 'RECHECKED'),
+      action(1, 'DOWNLOAD_STARTED'),
+      action(1, 'COPIED'),
+      action(1, 'CHECKED', 'example'),
+      action(1, 'COPIED', 'example'),
+      visit(2),
+      action(2, 'CHECKED'),
+      action(2, 'COPIED'),
+      action(2, 'COPIED'),
+      visit(3),
+      action(3, 'SAVED'),
+      action(3, 'GENERATED'),
+      action(3, 'TO_TAGS'),
+      action(3, 'CHECKED', 'bad'),
+      { ...action(3, 'CHECKED'), createdAt: at(-4) },
+      { ...action(3, 'CHECKED'), trafficClass: 'bot' },
+      { ...action(3, 'DOWNLOAD_STARTED'), trafficClass: 'probe' },
+      visit(4),
+      action(4, 'CHECKED'),
+      { ...click(4), isInternal: true },
+      { ...visit(5), trafficClass: 'bot' },
+      action(5, 'CHECKED'),
+      { ...visit(6), trafficClass: 'unknown' },
+      action(6, 'RECHECKED'),
+      page(7),
+      action(7, 'CHECKED'),
+      // Copy and download are shared event names, scoped by the tool's entity.
+      { ...visit(8), entityId: '/behance-description-generator' },
+      action(8, 'DOWNLOAD_STARTED'),
+      action(8, 'COPIED'),
+      {
+        ...action(8, 'CHECKED'),
+        entityId: '/behance-description-generator#custom',
+      },
+    ]);
+    expect(result.caseTools.find((item) => item.path === cover)).toEqual({
+      path: cover,
+      visitors: 3,
+      modes: [
+        {
+          mode: 'custom',
+          activeVisitors: 2,
+          checked: 2,
+          rechecked: 1,
+          copied: 2,
+          downloadStarted: 1,
+        },
+        {
+          mode: 'example',
+          activeVisitors: 1,
+          checked: 1,
+          rechecked: 0,
+          copied: 1,
+          downloadStarted: 0,
+        },
+      ],
+    });
+    expect(result.caseTools[1].modes[0].activeVisitors).toBe(0);
+  });
+  async function checkScopedActions(target: string, origin: string) {
+    const visit = (n: number, tool = target) => ({
+      ...page(n),
+      entityId: tool,
+      landingPath: origin,
+    });
+    const action = (
+      n: number,
+      name: string,
+      mode = 'custom',
+      tool = target,
+    ) => ({
+      ...utility(n, 'CASE_TOOL_' + name),
+      entityId: tool + '#' + mode,
+      landingPath: origin,
+    });
+    const result = await report([
+      visit(1, origin),
+      action(1, 'CHECKED', 'custom', origin),
+      action(1, 'DOWNLOAD_STARTED', 'example', origin),
+      visit(1),
+      visit(1),
+      action(1, 'CHECKED'),
+      action(1, 'CHECKED'),
+      action(1, 'RECHECKED'),
+      action(1, 'RECHECKED'),
+      action(1, 'COPIED'),
+      action(1, 'CHECKED', 'example'),
+      action(1, 'COPIED', 'example'),
+      visit(2),
+      action(2, 'CHECKED'),
+      action(2, 'DOWNLOAD_STARTED'),
+      action(2, 'DOWNLOAD_STARTED'),
+      visit(3, origin),
+      action(3, 'CHECKED'),
+      visit(4),
+      action(4, 'CHECKED'),
+      { ...visit(4, origin), isInternal: true },
+      { ...visit(5), trafficClass: 'bot' },
+      action(5, 'CHECKED'),
+      visit(6),
+      { ...action(6, 'COPIED'), trafficClass: 'bot' },
+      { ...action(6, 'DOWNLOAD_STARTED'), trafficClass: 'probe' },
+      { ...action(6, 'CHECKED'), createdAt: at(-4) },
+      action(6, 'SAVED'),
+      action(6, 'GENERATED'),
+      action(6, 'CHECKED', 'unknown'),
+    ]);
+    expect(result.caseTools.find((item) => item.path === target)).toEqual({
+      path: target,
+      visitors: 3,
+      modes: [
+        {
+          mode: 'custom',
+          activeVisitors: 2,
+          checked: 2,
+          rechecked: 1,
+          copied: 1,
+          downloadStarted: 1,
+        },
+        {
+          mode: 'example',
+          activeVisitors: 1,
+          checked: 1,
+          rechecked: 0,
+          copied: 1,
+          downloadStarted: 0,
+        },
+      ],
+    });
+    expect(result.caseTools.find((item) => item.path === origin)).toMatchObject(
+      {
+        visitors: 2,
+        modes: [
+          {
+            mode: 'custom',
+            checked: 1,
+            rechecked: 0,
+            copied: 0,
+            downloadStarted: 0,
+          },
+          {
+            mode: 'example',
+            checked: 0,
+            rechecked: 0,
+            copied: 0,
+            downloadStarted: 1,
+          },
+        ],
+      },
+    );
+    expect(result.acquisition.totals.visitors).toBe(4);
+  }
+  it.each([
+    ['/behance-project-audit', '/behance-cover-checker'],
+    ['/behance-competitor-analysis', '/behance-project-audit'],
+    ['/behance-cover-checker', '/behance-competitor-analysis'],
+  ])(
+    'counts actions on %s separately from visits and actions on %s',
+    checkScopedActions,
+  );
+
+  it('keeps zeroes for published tools without inventing visitors', async () => {
+    const result = await report([]);
+    expect(result.caseTools).toHaveLength(5);
+    expect(result.caseTools.slice(0, 2)).toEqual(
+      [
+        { path: '/behance-title-generator', extra: { toDescription: 0 } },
+        {
+          path: '/behance-description-generator',
+          extra: { downloadStarted: 0 },
+        },
+      ].map(({ path, extra }) => ({
+        path,
+        visitors: 0,
+        modes: ['custom', 'example'].map((mode) => ({
+          mode,
+          activeVisitors: 0,
+          generated: 0,
+          copied: 0,
+          saved: 0,
+          toTags: 0,
+          ...extra,
+        })),
+      })),
+    );
+    expect(result.caseTools.slice(2)).toEqual(
+      [
+        '/behance-cover-checker',
+        '/behance-project-audit',
+        '/behance-competitor-analysis',
+      ].map((path) => ({
+        path,
+        visitors: 0,
+        modes: ['custom', 'example'].map((mode) => ({
+          mode,
+          activeVisitors: 0,
+          checked: 0,
+          rechecked: 0,
+          copied: 0,
+          downloadStarted: 0,
+        })),
+      })),
+    );
+  });
+
   it('uses the same traffic filter for all public reports without erasing real signups', async () => {
     const events = [
       'bot',
