@@ -47,3 +47,20 @@ export const FUEL_CONFIG: Record<string, FuelConfig> = {
     envOfferKey: 'LAVA_OFFER_ID_2000',
   },
 };
+
+// Separate SKUs keep the previous 2000 check receipt and its amount immutable.
+// Never infer a USD product from the number of checks or a legacy price.
+export const USD_FUEL_CONFIG = [
+  {
+    target: 'FUEL_USD_2000',
+    priceUsd: 5.96,
+    tags: 2000,
+    envOfferKey: 'LAVA_OFFER_ID_FUEL_USD_2000',
+  },
+  {
+    target: 'FUEL_USD_4000',
+    priceUsd: 7.98,
+    tags: 4000,
+    envOfferKey: 'LAVA_OFFER_ID_FUEL_USD_4000',
+  },
+] as const;

@@ -1,4 +1,8 @@
-import { PLANS_CONFIG, FUEL_CONFIG } from './billing.constants';
+import {
+  PLANS_CONFIG,
+  FUEL_CONFIG,
+  USD_FUEL_CONFIG,
+} from './billing.constants';
 
 describe('Billing Constants & Plan Configs', () => {
   it('should maintain exact pricing and tag quotas for subscription plans', () => {
@@ -23,6 +27,34 @@ describe('Billing Constants & Plan Configs', () => {
     expect(FUEL_CONFIG['2000'].priceRub).toBe(390);
     expect(FUEL_CONFIG['2000'].priceUsd).toBe(3.99);
     expect(FUEL_CONFIG['2000'].tags).toBe(2000);
+  });
+  it('keeps new one-off USD packs independent of RUB IDs and prices', () => {
+    expect(USD_FUEL_CONFIG).toEqual([
+      {
+        target: 'FUEL_USD_2000',
+        envOfferKey: 'LAVA_OFFER_ID_FUEL_USD_2000',
+        priceUsd: 5.96,
+        tags: 2000,
+      },
+      {
+        target: 'FUEL_USD_4000',
+        envOfferKey: 'LAVA_OFFER_ID_FUEL_USD_4000',
+        priceUsd: 7.98,
+        tags: 4000,
+      },
+    ]);
+    const legacy = [
+      ...Object.values(FUEL_CONFIG),
+      ...Object.values(PLANS_CONFIG),
+    ];
+    for (const pack of USD_FUEL_CONFIG) {
+      expect(Object.hasOwn(FUEL_CONFIG, pack.target)).toBe(false);
+      expect(Object.hasOwn(PLANS_CONFIG, pack.target)).toBe(false);
+      expect(legacy.some((item) => item.envOfferKey === pack.envOfferKey)).toBe(
+        false,
+      );
+      expect(pack).not.toHaveProperty('priceRub');
+    }
   });
   it('uses short, explicit Russian receipt descriptions for all four products', () => {
     expect(PLANS_CONFIG.DAILY_FRESH.label).toContain('30 дней');

@@ -3,34 +3,116 @@ import {
   Body,
   ConflictException,
   Controller,
+  Get,
+  Header,
   Headers,
   HttpCode,
-  Logger,
   Post,
+  Query,
   UnauthorizedException,
   UseGuards,
 } from '@nestjs/common';
 import { Payment, Plan } from '@prisma/client';
 import { ConfigService } from '@nestjs/config';
-import { isEmail } from 'class-validator';
+import { isEmail, isUUID } from 'class-validator';
 import * as crypto from 'crypto';
 import { RobokassaService } from './robokassa.service';
-import { PLANS_CONFIG, FUEL_CONFIG } from './billing.constants';
+import {
+  PLANS_CONFIG,
+  FUEL_CONFIG,
+  USD_FUEL_CONFIG,
+} from './billing.constants';
 import { PrismaService } from '../prisma/prisma.service';
 import { LavaService } from './lava.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { CurrentUser } from '../common/decorators/user.decorator';
 import { CreatePaymentDto } from './dto/billing.dto';
 
+// Existing RUB products also identify previously issued foreign invoices.
+// Only resolve own properties, even if a stored row is malformed.
+function catalogEntry(type: string, target: string) {
+  const catalog =
+    type === 'PLAN' ? PLANS_CONFIG : type === 'FUEL' ? FUEL_CONFIG : undefined;
+  return catalog && Object.hasOwn(catalog, target)
+    ? catalog[target]
+    : undefined;
+}
+
 @Controller('billing')
 export class BillingController {
-  private readonly logger = new Logger(BillingController.name);
   constructor(
     private prisma: PrismaService,
     private robokassa: RobokassaService,
     private lavatop: LavaService,
     private configService: ConfigService,
   ) {}
+
+  private availableUsdFuel() {
+    // Compare every configured ID before filtering on price or readiness.
+    // Two aliases must disable both offers, even if only one would be ready.
+    const normalized = (id: unknown) =>
+      typeof id === 'string' ? id.trim().toLowerCase() : '';
+    const legacy = new Set(
+      [...Object.values(PLANS_CONFIG), ...Object.values(FUEL_CONFIG)].map(
+        ({ envOfferKey }) => normalized(this.configService.get(envOfferKey)),
+      ),
+    );
+    const offers = USD_FUEL_CONFIG.map((sku) => ({
+      ...sku,
+      offerId: this.configService.get<string>(sku.envOfferKey) ?? '',
+    }));
+    return offers.filter(({ offerId, priceUsd }) => {
+      const key = normalized(offerId);
+      return (
+        isUUID(offerId) &&
+        !/^(?:0{8}-0{4}-0{4}-0{4}-0{12}|f{8}-f{4}-f{4}-f{4}-f{12})$/.test(
+          key,
+        ) &&
+        !legacy.has(key) &&
+        offers.filter((other) => normalized(other.offerId) === key).length ===
+          1 &&
+        this.lavatop.isAvailable(offerId, priceUsd)
+      );
+    });
+  }
+
+  @Get('availability')
+  @Header('Cache-Control', 'no-store')
+  availability() {
+    return { usdFuel: this.availableUsdFuel().map(({ target }) => target) };
+  }
+
+  private checkout({ type, target, currency }: CreatePaymentDto) {
+    if (currency === 'USD') {
+      if (type === 'PLAN') {
+        throw new BadRequestException(
+          'Оплата тарифов в USD временно недоступна. Выберите RUB и подтвердите сумму заново.',
+        );
+      }
+      const pack =
+        type === 'FUEL' &&
+        this.availableUsdFuel().find((item) => item.target === target);
+      if (!pack)
+        throw new BadRequestException(
+          'Пакет в USD недоступен. Обновите список пакетов.',
+        );
+      return {
+        provider: 'LAVA' as const,
+        amount: pack.priceUsd,
+        offerId: pack.offerId,
+      };
+    }
+    if (currency !== 'RUB')
+      throw new BadRequestException('Нет цены для выбранной валюты');
+    const config = catalogEntry(type, target);
+    if (!config) throw new BadRequestException('Неверный тариф или пакет');
+    this.robokassa.assertCheckoutReady();
+    return {
+      provider: 'ROBOKASSA' as const,
+      amount: config.priceRub,
+      label: config.label,
+    };
+  }
 
   @UseGuards(JwtAuthGuard)
   @Post('create-payment')
@@ -48,47 +130,26 @@ export class BillingController {
     if (!user.isEmailVerified)
       throw new BadRequestException('Сначала подтвердите почту');
     const { target, type, currency } = dto;
-    const catalog = type === 'PLAN' ? PLANS_CONFIG : FUEL_CONFIG;
-    const config = Object.prototype.hasOwnProperty.call(catalog, target)
-      ? catalog[target]
-      : undefined;
-    if (!config) throw new BadRequestException('Неверный тариф или пакет');
-    // The configured plan offers are subscriptions. The site sells 30-day
-    // passes. Do not send ONE_TIME or override the price of a subscription.
-    // Keep existing linked invoice callbacks independent of new checkout.
-    if (currency === 'USD' && type === 'PLAN') {
-      throw new BadRequestException(
-        'Оплата тарифов в USD временно недоступна. Выберите RUB и подтвердите сумму заново.',
-      );
-    }
-    if (currency !== 'RUB' && currency !== 'USD') {
-      throw new BadRequestException('Нет цены для выбранной валюты');
-    }
-    const offerId =
-      currency === 'RUB'
-        ? undefined
-        : this.configService.get<string>(config.envOfferKey);
-    if (currency !== 'RUB' && !offerId)
-      throw new BadRequestException('Ошибка конфигурации платежного шлюза');
+    const checkout = this.checkout(dto);
     const payment = await this.prisma.payment.create({
       data: {
         userId: user.id,
-        amount: currency === 'RUB' ? config.priceRub : config.priceUsd,
+        amount: checkout.amount,
         currency,
-        provider: currency === 'RUB' ? 'ROBOKASSA' : 'LAVA',
+        provider: checkout.provider,
         type,
         targetName: target,
         status: 'PENDING',
       },
     });
-    if (currency === 'RUB') {
+    if (checkout.provider === 'ROBOKASSA') {
       try {
         return {
           url: this.robokassa.generatePaymentUrl(
             user.id,
             payment.amount,
             payment.orderNumber,
-            config.label,
+            checkout.label,
             user.email,
           ),
         };
@@ -103,10 +164,12 @@ export class BillingController {
     try {
       const invoice = await this.lavatop.createInvoice(
         user.email,
-        offerId!,
+        checkout.offerId,
         payment.amount,
         currency,
       );
+      if (typeof invoice.id !== 'string' || !isUUID(invoice.id))
+        throw new BadRequestException('Некорректный счёт');
       await this.prisma.payment.update({
         where: { id: payment.id },
         data: { externalId: invoice.id },
@@ -141,21 +204,42 @@ export class BillingController {
   }
 
   private async settlePayment(payment: Payment, payerEmail?: string) {
-    const config =
-      payment.type === 'PLAN'
-        ? PLANS_CONFIG[payment.targetName]
-        : FUEL_CONFIG[payment.targetName];
+    if (payment.status !== 'PENDING' && payment.status !== 'SUCCESS')
+      throw new BadRequestException('Недействительный заказ');
+    const pack = USD_FUEL_CONFIG.find(
+      ({ target }) => payment.targetName === target,
+    );
+    if (
+      pack &&
+      (payment.type !== 'FUEL' ||
+        payment.provider !== 'LAVA' ||
+        payment.currency !== 'USD' ||
+        payment.amount !== pack.priceUsd)
+    )
+      throw new BadRequestException('Неверные параметры пакета');
+    // Already linked invoices remain payable if an offer is later disabled.
+    const config = pack ?? catalogEntry(payment.type, payment.targetName);
     if (!config) throw new BadRequestException('Неизвестный продукт заказа');
     await this.prisma.$transaction(async (tx) => {
       // Only the winner of the conditional row update credits the immutable order owner.
-      const claimed = await tx.payment.updateMany({
-        where: { id: payment.id, status: { not: 'SUCCESS' } },
-        data: { status: 'SUCCESS', payerEmail },
-      });
-      if (claimed.count === 0) {
+      const claimed =
+        payment.status === 'PENDING'
+          ? await tx.payment.updateMany({
+              where: { id: payment.id, status: 'PENDING' },
+              data: { status: 'SUCCESS', payerEmail },
+            })
+          : null;
+      if (!claimed?.count) {
+        // The winner might be a concurrent confirmation or a failed setup.
+        const current = await tx.payment.findUnique({
+          where: { id: payment.id },
+          select: { status: true },
+        });
+        if (current?.status !== 'SUCCESS')
+          throw new BadRequestException('Недействительный заказ');
         if (payerEmail)
           await tx.payment.updateMany({
-            where: { id: payment.id, payerEmail: null },
+            where: { id: payment.id, status: 'SUCCESS', payerEmail: null },
             data: { payerEmail },
           });
         return;
@@ -164,9 +248,12 @@ export class BillingController {
         data: [
           {
             name: 'PAYMENT_COMPLETED',
-            source: payment.provider === 'ROBOKASSA'
-              ? this.configService.get<string>('ROBO_IS_TEST') === '1' ? 'robokassa-test' : 'robokassa-live'
-              : 'lava',
+            source:
+              payment.provider === 'ROBOKASSA'
+                ? this.configService.get<string>('ROBO_IS_TEST') === '1'
+                  ? 'robokassa-test'
+                  : 'robokassa-live'
+                : 'lava',
             userId: payment.userId,
             entityId: payment.id,
             dedupeKey: `payment:${payment.id}`,
@@ -191,11 +278,22 @@ export class BillingController {
 
   @Post('robokassa/result')
   @HttpCode(200)
-  async robokassaResult(@Body() body: any) {
+  async robokassaResult(
+    @Body() body: Record<string, unknown>,
+    @Query() query: Record<string, unknown> = {},
+  ) {
+    if (
+      !body ||
+      typeof body !== 'object' ||
+      Array.isArray(body) ||
+      !this.robokassa.acceptsResultMode(body, query)
+    )
+      throw new BadRequestException('Некорректное уведомление');
     const { OutSum, InvId, SignatureValue, shp_userId } = body;
     if (
       typeof SignatureValue !== 'string' ||
       typeof shp_userId !== 'string' ||
+      (typeof InvId !== 'string' && typeof InvId !== 'number') ||
       !/^\d+$/.test(String(InvId)) ||
       !Number.isSafeInteger(Number(InvId))
     )
@@ -227,19 +325,19 @@ export class BillingController {
       where: { id: payment.id, externalId: null },
       data: { externalId: String(InvId) },
     });
-    this.logger.log(`[Robokassa] Заказ #${InvId} обработан`);
     return `OK${InvId}`;
   }
 
   @Post('lava/webhook')
   @HttpCode(200)
   async lavaWebhook(
-    @Body() body: any,
+    @Body() body: Record<string, unknown>,
     @Headers('authorization') authHeader: string,
   ) {
     const login = this.configService.get<string>('LAVA_WEBHOOK_LOGIN');
     const password = this.configService.get<string>('LAVA_WEBHOOK_PASSWORD');
-    if (!login || !password) throw new UnauthorizedException();
+    if (!login?.trim() || !password?.trim() || typeof authHeader !== 'string')
+      throw new UnauthorizedException();
     const expected = Buffer.from(
       `Basic ${Buffer.from(`${login}:${password}`).toString('base64')}`,
     );
@@ -249,24 +347,42 @@ export class BillingController {
       !crypto.timingSafeEqual(expected, received)
     )
       throw new UnauthorizedException();
+    // A redirect status or the first subscription charge is not a one-off
+    // payment. Unknown event families are acknowledged without a mutation.
     if (
-      body.eventType
-        ? body.eventType !== 'payment.success'
-        : body.status !== 'success'
+      body?.eventType !== 'payment.success' ||
+      body.status !== 'completed' ||
+      body.event_type !== undefined ||
+      body.parentContractId != null ||
+      body.subscriptionId != null ||
+      body.subscriptionStatus != null ||
+      body.subscription != null ||
+      (body.contractType != null &&
+        body.contractType !== 'ONE_TIME' &&
+        body.contractType !== 'INVOICE') ||
+      (body.periodicity != null && body.periodicity !== 'ONE_TIME') ||
+      (body.type != null && body.type !== 'INVOICE')
     )
       return { status: 'ignored' };
-    const id = body.contractId ?? body.invoiceId ?? body.id;
-    if (typeof id !== 'string' || !id)
+    const id = body.contractId;
+    if (typeof id !== 'string' || !isUUID(id))
       throw new BadRequestException('Отсутствует ID счета');
     const payment = await this.prisma.payment.findUnique({
       where: { externalId: id },
     });
-    if (!payment || payment.provider !== 'LAVA')
+    if (!payment || payment.provider !== 'LAVA' || payment.externalId !== id)
       throw new BadRequestException('Счет не привязан к заказу');
+    if (body.currency !== 'USD' && body.currency !== 'EUR')
+      throw new BadRequestException('Неверная валюта счёта');
     this.checkAmount(payment, body.amount, body.currency);
+    const buyer = body.buyer;
     await this.settlePayment(
       payment,
-      this.payerEmail(body.buyer?.email ?? body.email),
+      this.payerEmail(
+        buyer && typeof buyer === 'object' && 'email' in buyer
+          ? buyer.email
+          : body.email,
+      ),
     );
     return { status: 'success' };
   }
