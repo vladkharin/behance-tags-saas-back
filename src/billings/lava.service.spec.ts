@@ -13,6 +13,7 @@ const env: Record<string, string> = {
   LAVA_WEBHOOK_LOGIN: 'login',
   LAVA_WEBHOOK_PASSWORD: 'pass',
 };
+const product = 'BeRanked Fuel USD 2000';
 const response = {
   id: invoice,
   status: 'new',
@@ -22,12 +23,13 @@ const details = {
   id: invoice,
   status: 'NEW',
   type: 'INVOICE',
+  product: { name: product },
   receipt: { amount: 5.96, currency: 'USD' },
 };
 const make = (conf = env) =>
   new LavaService({ get: (key: string) => conf[key] } as ConfigService);
 const create = (amount = 5.96, currency = 'USD', id = offer) =>
-  make().createInvoice(email, id, amount, currency);
+  make().createInvoice(email, id, amount, currency, product);
 
 describe('Lava.top ONE_TIME checkout', () => {
   beforeEach(() => {
@@ -70,9 +72,9 @@ describe('Lava.top ONE_TIME checkout', () => {
   it.each(Object.keys(env))('fails closed without %s', async (key) => {
     const s = make({ ...env, [key]: ' ' });
     expect(s.isAvailable(offer, 5.96)).toBe(false);
-    await expect(s.createInvoice(email, offer, 5.96, 'USD')).rejects.toThrow(
-      ServiceUnavailableException,
-    );
+    await expect(
+      s.createInvoice(email, offer, 5.96, 'USD', product),
+    ).rejects.toThrow(ServiceUnavailableException);
     expect(api.post).not.toHaveBeenCalled();
   });
   it.each([1.49, 3.99, 4.99, 5.001, 10000.01, NaN, Infinity, -5])(
@@ -87,11 +89,13 @@ describe('Lava.top ONE_TIME checkout', () => {
     await expect(create(5.96, 'EUR')).rejects.toThrow();
     await expect(create(5.96, 'USD', 'invalid')).rejects.toThrow();
     await expect(
-      make().createInvoice('', offer, 5.96, 'USD'),
+      make().createInvoice('', offer, 5.96, 'USD', product),
     ).rejects.toThrow();
     expect(api.post).not.toHaveBeenCalled();
   });
   it.each([
+    { amountTotal: { currency: 'USD', amount: 5.97 } },
+    { amountTotal: { currency: 'EUR', amount: 5.96 } },
     { id: '../id' },
     { status: 'completed' },
     { paymentUrl: null },
@@ -108,6 +112,8 @@ describe('Lava.top ONE_TIME checkout', () => {
     expect(api.get).not.toHaveBeenCalled();
   });
   it.each([
+    { product: null },
+    { product: { name: 'BeRanked Fuel USD 4000' } },
     { id: offer },
     { type: 'SUBSCRIPTION_FIRST_INVOICE' },
     { status: 'COMPLETED' },
@@ -120,6 +126,24 @@ describe('Lava.top ONE_TIME checkout', () => {
       data: { ...details, ...overrides },
     });
     await expect(create()).rejects.toThrow(ServiceUnavailableException);
+  });
+  it('allows for slow invoice setup and validates the observed widget format', async () => {
+    api.post.mockResolvedValueOnce({
+      status: 201,
+      data: {
+        ...response,
+        amountTotal: { currency: 'USD', amount: 5.96 },
+        paymentUrl: 'https://app.lava.top/synthetic',
+      },
+    });
+    api.get.mockResolvedValueOnce({
+      status: 200,
+      data: { ...details, status: 'IN_PROGRESS' },
+    });
+    await expect(create()).resolves.toMatchObject({ id: invoice });
+    expect(api.post.mock.calls[0][2]?.timeout).toBe(20_000);
+    expect(api.get.mock.calls[0][1]?.timeout).toBe(8_000);
+    expect(api.post).toHaveBeenCalledTimes(1);
   });
   it('does not retry or leak credentials on error', async () => {
     api.post.mockRejectedValueOnce(new Error(env.LAVA_SECRET_KEY));

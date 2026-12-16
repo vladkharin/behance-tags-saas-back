@@ -7,6 +7,21 @@ import { ConfigService } from '@nestjs/config';
 import { isEmail, isUUID } from 'class-validator';
 import axios from 'axios';
 
+type InvoiceAmount = { currency?: unknown; amount?: unknown };
+type CreationResponse = {
+  id?: unknown;
+  status?: unknown;
+  paymentUrl?: unknown;
+  amountTotal?: InvoiceAmount | null;
+};
+type DetailsResponse = {
+  id?: unknown;
+  type?: unknown;
+  status?: unknown;
+  product?: { name?: unknown };
+  receipt?: InvoiceAmount;
+};
+
 function validLink(value: unknown): value is string {
   if (typeof value !== 'string' || value !== value.trim()) return false;
   try {
@@ -48,16 +63,18 @@ export class LavaService {
     offerId: string,
     amount: number,
     currency: string,
+    expectedProduct: string,
   ) {
     if (
       currency !== 'USD' ||
+      !expectedProduct?.trim() ||
       !isEmail(email) ||
       !this.isAvailable(offerId, amount)
     ) {
       throw new ServiceUnavailableException('Оплата временно недоступна');
     }
     const options = {
-      timeout: 6500,
+      timeout: 8_000,
       maxRedirects: 0,
       headers: {
         Accept: 'application/json',
@@ -66,7 +83,7 @@ export class LavaService {
     };
     try {
       // Only API-priced offers. Never replay a POST after an uncertain result.
-      const result = await axios.post(
+      const result = await axios.post<CreationResponse>(
         this.base + '/v3/invoice',
         {
           email,
@@ -75,19 +92,25 @@ export class LavaService {
           periodicity: 'ONE_TIME',
           amount,
         },
-        options,
+        // Creation can exceed 6.5s, even for an unpaid one-time invoice.
+        { ...options, timeout: 20_000 },
       );
-      const { id, paymentUrl, status } = result.data ?? {};
+      const { id, paymentUrl, status, amountTotal } = result.data ?? {};
       if (
         result.status !== 201 ||
+        typeof id !== 'string' ||
         !isUUID(id) ||
+        typeof status !== 'string' ||
         !['new', 'in-progress'].includes(status) ||
+        (amountTotal != null &&
+          (amountTotal.currency !== currency ||
+            amountTotal.amount !== amount)) ||
         !validLink(paymentUrl)
       )
         throw new Error('Invalid invoice response');
-      // amountTotal in v3 is an integer with no specified unit. The v2 receipt
-      // identifies the actual purchase in the order currency, separate from fees.
-      const invoice = await axios.get(
+      // Require independent receipt details, even if the POST included a total.
+      // Never infer minor units or identify the buyer by the payer email.
+      const invoice = await axios.get<DetailsResponse>(
         this.base + '/v2/invoices/' + id,
         options,
       );
@@ -96,6 +119,8 @@ export class LavaService {
         invoice.status !== 200 ||
         details?.id !== id ||
         details.type !== 'INVOICE' ||
+        details.product?.name !== expectedProduct ||
+        typeof details.status !== 'string' ||
         !['NEW', 'IN_PROGRESS'].includes(details.status) ||
         details.receipt?.amount !== amount ||
         details.receipt?.currency !== currency

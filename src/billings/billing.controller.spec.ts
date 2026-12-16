@@ -520,6 +520,9 @@ describe('Billing ownership and idempotency', () => {
           offer,
           amount,
           'USD',
+          target === 'FUEL_USD_2000'
+            ? 'BeRanked Fuel USD 2000'
+            : 'BeRanked Fuel USD 4000',
         );
         expect(prisma.payment.update).toHaveBeenCalledWith({
           where: { id: order.id },

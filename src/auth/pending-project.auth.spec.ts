@@ -77,14 +77,14 @@ function persistence() {
     );
   const prisma = {
     user: {
-      findUnique: jest.fn(({ where, select }: FindUser) => {
+      findUnique: jest.fn(async ({ where, select }: FindUser) => {
         const user = [...users.values()].find((item) => matches(item, where));
-        if (!user) return Promise.resolve(null);
-        if (!select) return Promise.resolve({ ...user });
+        if (!user) return null;
+        if (!select) return { ...user };
         const selected: Record<string, unknown> = {};
         for (const key of Object.keys(select) as (keyof User)[])
           selected[key] = user[key];
-        return Promise.resolve(selected);
+        return selected;
       }),
       create: jest.fn(
         ({

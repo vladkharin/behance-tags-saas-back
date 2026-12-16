@@ -100,6 +100,7 @@ export class BillingController {
         provider: 'LAVA' as const,
         amount: pack.priceUsd,
         offerId: pack.offerId,
+        expectedProduct: `BeRanked Fuel USD ${pack.tags}`,
       };
     }
     if (currency !== 'RUB')
@@ -167,6 +168,7 @@ export class BillingController {
         checkout.offerId,
         payment.amount,
         currency,
+        checkout.expectedProduct,
       );
       if (typeof invoice.id !== 'string' || !isUUID(invoice.id))
         throw new BadRequestException('Некорректный счёт');
