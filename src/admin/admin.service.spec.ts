@@ -62,6 +62,18 @@ describe('AdminService', () => {
       ]);
 
       const summary = await service.getSummary();
+      // A confirmed sale remains in the audit trail after a full refund.
+      for (const call of [1, 2]) {
+        expect(prisma.payment.findMany).toHaveBeenNthCalledWith(
+          call,
+          expect.objectContaining({
+            where: expect.objectContaining({
+              status: 'SUCCESS',
+              workshopRefund: null,
+            }),
+          }),
+        );
+      }
 
       expect(summary.users.total).toBe(150);
       expect(summary.users.plans.FREE).toBe(120);

@@ -8,8 +8,10 @@ export class CreatePaymentDto {
   @IsNotEmpty({ message: 'Target (тариф или пакет) обязателен' })
   target!: string;
 
-  @IsIn(['PLAN', 'FUEL'], { message: 'type должен быть PLAN или FUEL' })
-  type!: 'PLAN' | 'FUEL';
+  @IsIn(['PLAN', 'FUEL', 'WORKSHOP'], {
+    message: 'type должен быть PLAN, FUEL или WORKSHOP',
+  })
+  type!: 'PLAN' | 'FUEL' | 'WORKSHOP';
 
   @IsIn(['RUB', 'USD'], { message: 'currency должен быть RUB или USD' })
   currency!: 'RUB' | 'USD';

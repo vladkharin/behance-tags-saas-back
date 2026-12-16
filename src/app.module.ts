@@ -12,6 +12,7 @@ import { APP_GUARD } from '@nestjs/core';
 import { HealthModule } from './health/health.module';
 import { MailModule } from './mail/mail.module';
 import { AdminModule } from './admin/admin.module';
+import { WorkshopModule } from './workshop/workshop.module';
 import { EventsModule } from './events/events.module';
 
 @Module({
@@ -32,6 +33,7 @@ import { EventsModule } from './events/events.module';
     HealthModule,
     AdminModule,
     EventsModule,
+    WorkshopModule,
   ],
   controllers: [AppController],
   providers: [

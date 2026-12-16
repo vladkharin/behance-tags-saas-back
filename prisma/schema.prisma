@@ -48,7 +48,7 @@ model Payment {
   provider   PaymentProvider
 
   // Что именно покупали
-  type       String // "PLAN" или "FUEL"
+  type       String // "PLAN", "FUEL" или "WORKSHOP"
   targetName String // Название тарифа (напр. "PRO_STREAM") или пакета ("500")
 
   userId String
@@ -56,6 +56,9 @@ model Payment {
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+
+  workshopPass WorkshopPass?
+  workshopRefund WorkshopRefund?
 
   @@index([userId, status])
 }
@@ -84,6 +87,7 @@ model User {
   pendingProjectDraftId   String?
   pendingProjectExpiresAt DateTime?
 
+  workshopRequests WorkshopRequest[]
   payments Payment[] // История платежей пользователя
   productEvents ProductEvent[]
 }
@@ -170,4 +174,46 @@ model ProductEvent {
   @@index([visitorId, name, createdAt])
   @@index([userId, name, createdAt])
   @@index([name, createdAt])
+}
+
+// A paid period is independent of monitoring and never stores project data.
+model WorkshopPass {
+  paymentId String @id
+  payment Payment @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  startsAt DateTime @db.Timestamptz(3)
+  endsAt DateTime @db.Timestamptz(3)
+  revokedAt DateTime? @db.Timestamptz(3)
+}
+
+// Full refunds can arrive before a success callback. Retain the reversal
+// against the order so redelivery cannot issue access.
+model WorkshopRefund {
+  paymentId String @id
+  payment Payment @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  reference String @unique @db.VarChar(96)
+  receivedAt DateTime @default(now()) @db.Timestamptz(3)
+}
+
+// After deletion, only these two IDs remain to block stale request retries.
+model WorkshopRequest {
+  userId String
+  requestId String @db.Uuid
+  owner User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  version WorkshopVersion?
+
+  @@id([userId, requestId])
+}
+
+model WorkshopVersion {
+  id String @id @default(uuid()) @db.Uuid
+  userId String
+  requestId String @db.Uuid
+  request WorkshopRequest @relation(fields: [userId, requestId], references: [userId, requestId], onDelete: Cascade)
+  caseName String @db.VarChar(80)
+  tool String @db.VarChar(20)
+  content String @db.VarChar(12000)
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+
+  @@unique([userId, requestId])
+  @@index([userId, createdAt, id])
 }
