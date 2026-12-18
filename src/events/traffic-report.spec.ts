@@ -71,6 +71,12 @@ function report(
   ).funnel();
 }
 
+const noRevisions = {
+  revisionCompared: 0,
+  revisionCopied: 0,
+  revisionDownloadStarted: 0,
+};
+
 describe('Traffic quality and tag generator in the admin report', () => {
   it('measures title results per mode and visitor only after a real tool visit', async () => {
     const tool = '/behance-title-generator';
@@ -85,6 +91,12 @@ describe('Traffic quality and tag generator in the admin report', () => {
       entityId: tool + '#' + mode,
     });
     const result = await report([
+      action(1, 'REVISION_COMPARED'),
+      action(1, 'REVISION_COMPARED'),
+      action(1, 'REVISION_COPIED'),
+      action(2, 'REVISION_DOWNLOAD_STARTED', 'example'),
+      action(6, 'REVISION_COPIED'),
+      { ...action(2, 'REVISION_COPIED'), trafficClass: 'bot' },
       action(1, 'GENERATED'),
       visit(1),
       visit(1),
@@ -126,6 +138,9 @@ describe('Traffic quality and tag generator in the admin report', () => {
       modes: [
         {
           mode: 'custom',
+          ...noRevisions,
+          revisionCompared: 1,
+          revisionCopied: 1,
           activeVisitors: 2,
           generated: 2,
           copied: 1,
@@ -135,6 +150,8 @@ describe('Traffic quality and tag generator in the admin report', () => {
         },
         {
           mode: 'example',
+          ...noRevisions,
+          revisionDownloadStarted: 1,
           activeVisitors: 2,
           generated: 1,
           copied: 0,
@@ -212,6 +229,7 @@ describe('Traffic quality and tag generator in the admin report', () => {
         visitors: 3,
         modes: ['custom', 'example'].map((mode) => ({
           mode,
+          ...noRevisions,
           activeVisitors: 1,
           generated: 0,
           copied: 0,
@@ -226,6 +244,7 @@ describe('Traffic quality and tag generator in the admin report', () => {
         modes: [
           {
             mode: 'custom',
+            ...noRevisions,
             activeVisitors: 2,
             generated: 1,
             copied: 2,
@@ -235,6 +254,7 @@ describe('Traffic quality and tag generator in the admin report', () => {
           },
           {
             mode: 'example',
+            ...noRevisions,
             activeVisitors: 1,
             generated: 1,
             copied: 0,
@@ -307,6 +327,7 @@ describe('Traffic quality and tag generator in the admin report', () => {
       modes: [
         {
           mode: 'custom',
+          ...noRevisions,
           activeVisitors: 2,
           checked: 2,
           rechecked: 1,
@@ -315,6 +336,7 @@ describe('Traffic quality and tag generator in the admin report', () => {
         },
         {
           mode: 'example',
+          ...noRevisions,
           activeVisitors: 1,
           checked: 1,
           rechecked: 0,
@@ -379,6 +401,7 @@ describe('Traffic quality and tag generator in the admin report', () => {
       modes: [
         {
           mode: 'custom',
+          ...noRevisions,
           activeVisitors: 2,
           checked: 2,
           rechecked: 1,
@@ -387,6 +410,7 @@ describe('Traffic quality and tag generator in the admin report', () => {
         },
         {
           mode: 'example',
+          ...noRevisions,
           activeVisitors: 1,
           checked: 1,
           rechecked: 0,
@@ -442,6 +466,7 @@ describe('Traffic quality and tag generator in the admin report', () => {
         visitors: 0,
         modes: ['custom', 'example'].map((mode) => ({
           mode,
+          ...noRevisions,
           activeVisitors: 0,
           generated: 0,
           copied: 0,
@@ -461,6 +486,7 @@ describe('Traffic quality and tag generator in the admin report', () => {
         visitors: 0,
         modes: ['custom', 'example'].map((mode) => ({
           mode,
+          ...noRevisions,
           activeVisitors: 0,
           checked: 0,
           rechecked: 0,

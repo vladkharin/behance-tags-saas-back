@@ -142,7 +142,12 @@ describe('Case tool HTTP telemetry', () => {
       [competitors]: checks,
     };
     for (const tool of CASE_TOOL_PATHS) {
-      const names = actions[tool];
+      const names = {
+        ...actions[tool],
+        revision_compare: 'CASE_TOOL_REVISION_COMPARED',
+        revision_copy: 'CASE_TOOL_REVISION_COPIED',
+        revision_download: 'CASE_TOOL_REVISION_DOWNLOAD_STARTED',
+      };
       for (const mode of ['custom', 'example']) {
         for (const [action, name] of Object.entries(names)) {
           await send(tool, mode, action);
@@ -167,7 +172,7 @@ describe('Case tool HTTP telemetry', () => {
     const rows = productEvent.createMany.mock.calls.map(
       ([insert]) => insert.data[0],
     );
-    expect(new Set(rows.map((r) => r.dedupeKey)).size).toBe(45);
+    expect(new Set(rows.map((r) => r.dedupeKey)).size).toBe(75);
     expect(rows[0].dedupeKey).toBe(rows.at(-2)?.dedupeKey);
     expect(rows.at(-1)?.trafficClass).toBe('bot');
     expect(JSON.stringify(rows)).not.toContain('private');
