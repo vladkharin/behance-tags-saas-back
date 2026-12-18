@@ -22,6 +22,9 @@ export type CaseToolPath = (typeof CASE_TOOL_PATHS)[number];
 export const CASE_TOOL_MODES = ['custom', 'example'] as const;
 export type CaseToolMode = (typeof CASE_TOOL_MODES)[number];
 export const CASE_TOOL_EVENTS = {
+  revision_compare: 'CASE_TOOL_REVISION_COMPARED',
+  revision_copy: 'CASE_TOOL_REVISION_COPIED',
+  revision_download: 'CASE_TOOL_REVISION_DOWNLOAD_STARTED',
   generate: 'CASE_TOOL_GENERATED',
   copy: 'CASE_TOOL_COPIED',
   save: 'CASE_TOOL_SAVED',
@@ -35,8 +38,25 @@ export type CaseToolAction = keyof typeof CASE_TOOL_EVENTS;
 export const CASE_TOOL_ACTIONS = Object.keys(
   CASE_TOOL_EVENTS,
 ) as CaseToolAction[];
-const commonActions = ['generate', 'copy', 'save', 'to_tags'] as const;
-const checkActions = ['check', 'recheck', 'download', 'copy'] as const;
+const revisions = [
+  'revision_compare',
+  'revision_copy',
+  'revision_download',
+] as const;
+const commonActions = [
+  ...revisions,
+  'generate',
+  'copy',
+  'save',
+  'to_tags',
+] as const;
+const checkActions = [
+  ...revisions,
+  'check',
+  'recheck',
+  'download',
+  'copy',
+] as const;
 const actionsByPath: Record<CaseToolPath, readonly CaseToolAction[]> = {
   [TITLE_PATH]: [...commonActions, 'to_description'],
   [DESCRIPTION_PATH]: [...commonActions, 'download'],
@@ -45,6 +65,9 @@ const actionsByPath: Record<CaseToolPath, readonly CaseToolAction[]> = {
   [COMPETITOR_PATH]: checkActions,
 };
 const reportFields = {
+  revision_compare: 'revisionCompared',
+  revision_copy: 'revisionCopied',
+  revision_download: 'revisionDownloadStarted',
   generate: 'generated',
   copy: 'copied',
   save: 'saved',
