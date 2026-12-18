@@ -126,6 +126,9 @@ describe('Acquisition boundary DTOs', () => {
       'dsgners-case-presentation',
       'dsgners-uiux-query-selection',
       'dsgners-coffee-tags',
+      'dsgners-slot',
+      'dprofile-slot',
+      'behance-slot',
       'dsgners-lookbook',
       'dprofile-lookbook',
       'behance-lookbook',
@@ -183,6 +186,8 @@ describe('Acquisition boundary DTOs', () => {
     });
     for (const source of [
       'DSGNERS',
+      'dsgners-slot-extra',
+      'beranked-slot-p05-202612',
       'dsgners-lookbook-extra',
       'behance-lookbook ',
       'Dprofile-lookbook',
