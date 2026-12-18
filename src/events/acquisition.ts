@@ -10,6 +10,7 @@ export const ACQUISITION_SOURCES = [
   'dsgners-case-presentation',
   'dsgners-uiux-query-selection',
   'dsgners-coffee-tags',
+  'dsgners-schedule',
   'dsgners-slot',
   'dprofile-slot',
   'behance-slot',
