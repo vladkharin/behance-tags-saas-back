@@ -6,7 +6,11 @@ import {
   type AcquisitionUser,
 } from './acquisition';
 
+import { isCaseToolPath } from './case-tool';
+
 export const CTA_IDS = [
+  'workshop_example',
+  'workshop_pricing',
   'landing_register',
   'landing_demo',
   'guide_register',
@@ -28,6 +32,8 @@ export const isCtaId = (value: unknown): value is CtaId =>
 export function validCtaPlacement(path: unknown, cta: unknown): path is string {
   const cleanPath = cleanLanding(path);
   if (!cleanPath || !isCtaId(cta)) return false;
+  if (cta === 'workshop_example' || cta === 'workshop_pricing')
+    return isCaseToolPath(path);
   if (cta === 'generator_register')
     return cleanPath === '/behance-tag-generator';
   if (cta === 'guide_tags_generator')
