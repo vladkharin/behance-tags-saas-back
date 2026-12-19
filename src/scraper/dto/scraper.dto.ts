@@ -23,7 +23,9 @@ export class ImportCaseDto {
 }
 
 export class ToggleScheduleDto {
-  @IsBoolean({ message: 'isScheduled должно быть булевым значением (true/false)' })
+  @IsBoolean({
+    message: 'isScheduled должно быть булевым значением (true/false)',
+  })
   isScheduled!: boolean;
 }
 
@@ -48,4 +50,16 @@ export class ToggleTagChartDto {
 export class ToggleAllTagsChartDto {
   @IsBoolean({ message: 'state должно быть булевым значением' })
   state!: boolean;
+}
+
+export class SelectedTagsDto {
+  @IsArray()
+  @ArrayMaxSize(500)
+  @IsString({ each: true })
+  @MaxLength(120, { each: true })
+  selected!: string[];
+
+  @IsString()
+  @MaxLength(32)
+  revision!: string;
 }

@@ -1,3 +1,4 @@
+import { failureSource, retryDelayMs, validateSubset, type PartialScan } from './scan-policy';
 import { Optional } from '@nestjs/common';
 import { EventsService } from '../events/events.service';
 import {
@@ -479,7 +480,7 @@ export class ScraperService implements OnApplicationBootstrap {
     }
   }
 
-  async analyzeProjectPositions(projectId: string, customTags?: string[], queuedAt = Date.now(), initiatedByUser = false, selection?: NativeSelection) {
+  async analyzeProjectPositions(projectId: string, customTags?: string[], queuedAt = Date.now(), initiatedByUser = false, selection?: NativeSelection, partial?: PartialScan) {
     let nativeSelection: NativeSelection | undefined;
     try { nativeSelection = selection === undefined ? undefined : normalizeNativeSelection(selection); }
     catch { throw new BadRequestException('Некорректные параметры обновления тегов'); }
@@ -493,17 +494,36 @@ export class ScraperService implements OnApplicationBootstrap {
     if (!project || project.behanceId?.startsWith('pending-')) return;
     if (project.lastAnalyzedAt && project.lastAnalyzedAt.getTime() >= queuedAt) return;
 
+    const claim = {
+      id: projectId, userId: project.userId, lastAnalysisAttemptAt: new Date(queuedAt),
+      analysisStatus: { in: [AnalysisStatus.PENDING, AnalysisStatus.PROCESSING] },
+    };
+    if (partial && (!initiatedByUser || nativeSelection || customTags || project.userId !== partial.owner ||
+        project.lastAnalysisAttemptAt?.getTime() !== queuedAt ||
+        (project.analysisStatus !== AnalysisStatus.PENDING && project.analysisStatus !== AnalysisStatus.PROCESSING))) return;
     const dbTags = project.tags.map((pt) => pt.tag.name) || [];
-    const combinedTags = nativeSelection ? nativeSelection.nativeTags : normalizeTags(dbTags, customTags || []);
+    if (partial) {
+      try { validateSubset(partial.selected, dbTags); }
+      catch {
+        await this.prisma.project.updateMany({ where: claim, data: {
+          analysisStatus: AnalysisStatus.FAILED, analysisError: 'Состав тегов изменился. Обновите список. Проверки не списаны.',
+        } });
+        return;
+      }
+    }
+    const combinedTags = partial ? partial.selected : nativeSelection ? nativeSelection.nativeTags : normalizeTags(dbTags, customTags || []);
     const cost = combinedTags.length;
     if (cost === 0 || project.user.tagBalance < cost) {
-      await this.prisma.project.update({ where: { id: projectId }, data: {
+      await this.prisma.project.updateMany({ where: partial ? claim : { id: projectId }, data: {
         analysisStatus: AnalysisStatus.FAILED,
         analysisError: cost === 0 ? 'У проекта нет тегов. Повторите импорт.' : `Недостаточно проверок: нужно ${cost}, доступно ${project.user.tagBalance}.`,
       } });
       return;
     }
-    await this.prisma.project.update({ where: { id: projectId }, data: { analysisStatus: AnalysisStatus.PROCESSING, analysisError: null } });
+    if (partial) {
+      const current = await this.prisma.project.updateMany({ where: claim, data: { analysisStatus: AnalysisStatus.PROCESSING, analysisError: null } });
+      if (!current.count) return;
+    } else await this.prisma.project.update({ where: { id: projectId }, data: { analysisStatus: AnalysisStatus.PROCESSING, analysisError: null } });
 
     let attempt = 0;
     let success = false;
@@ -553,8 +573,8 @@ export class ScraperService implements OnApplicationBootstrap {
           await this.prisma.$transaction(async tx => {
             // A replayed BullMQ job must not charge or write measurements twice.
             const completed = await tx.project.updateMany({
-              where: { id: projectId, OR: [{ lastAnalyzedAt: null }, { lastAnalyzedAt: { lt: new Date(queuedAt) } }] },
-              data: { lastAnalyzedAt: new Date(), analysisStatus: AnalysisStatus.IDLE, analysisError: null,
+              where: partial ? claim : { id: projectId, OR: [{ lastAnalyzedAt: null }, { lastAnalyzedAt: { lt: new Date(queuedAt) } }] },
+              data: { ...(!partial ? { lastAnalyzedAt: new Date() } : {}), analysisStatus: AnalysisStatus.IDLE, analysisError: null,
                 ...(latestData ? { title: latestData.name || project.title,
                   views: latestData.stats?.views?.all ?? project.views,
                   appreciations: latestData.stats?.appreciations?.all ?? project.appreciations,
@@ -570,6 +590,15 @@ export class ScraperService implements OnApplicationBootstrap {
             if (nativeSelection) await replaceNativeSelection(tx, projectId, combinedTags);
             await tx.productEvent.createMany({ data: [{ name: 'SCAN_COMPLETED', userId: project.userId, entityId: projectId, source: initiatedByUser ? 'user' : 'scheduled', dedupeKey: `scan:${projectId}:${queuedAt}` }], skipDuplicates: true });
             for (const result of results) {
+              if (partial) {
+                const tagId = project.tags.find(t => t.tag.name === result.name)!.tagId;
+                const changed = await tx.projectTag.updateMany({
+                  where: { projectId, tagId, isActive: true }, data: { currentRank: result.rank },
+                });
+                if (changed.count !== 1) throw new BadRequestException('Состав тегов изменился. Проверки не списаны.');
+                await tx.tagPositionHistory.create({ data: { projectId, tagId, rank: result.rank } });
+                continue;
+              }
               const tagRec = await tx.tag.upsert({ where: { name: result.name }, update: {}, create: { name: result.name } });
               await tx.projectTag.upsert({
                 where: { projectId_tagId: { projectId, tagId: tagRec.id } },
@@ -584,8 +613,8 @@ export class ScraperService implements OnApplicationBootstrap {
           this.logger.error(
             `[Analyze Fail] Попытка ${attempt}/${this.MAX_RETRIES}: ${e.message}`,
           );
-          if ((e instanceof BehanceProviderError && e.terminal) || (nativeSelection && e instanceof BadRequestException)) break;
-          await new Promise((r) => setTimeout(r, 4000 * attempt));
+          if ((e instanceof BehanceProviderError && e.terminal) || e instanceof BadRequestException) break;
+          if (attempt < this.MAX_RETRIES) await new Promise((r) => setTimeout(r, 4000 * attempt));
         } finally {
           if (instance?.browser) {
             await this.closeBrowser(instance.browser);
@@ -595,14 +624,19 @@ export class ScraperService implements OnApplicationBootstrap {
     } finally {
       const outcomeData = {
         analysisStatus: success ? AnalysisStatus.IDLE : AnalysisStatus.FAILED,
-        analysisError: success ? null : nativeSelection && lastFailure instanceof BadRequestException ? lastFailure.message : providerUserError(lastFailure, 'Не удалось получить данные Behance. Проверки не списаны. Повторите позже.'),
+        analysisError: success ? null : lastFailure instanceof BadRequestException ? lastFailure.message : providerUserError(lastFailure, 'Не удалось получить данные Behance. Проверки не списаны. Повторите позже.'),
       };
       let failed = !success;
-      if (nativeSelection && !success) {
+      if (partial) {
+        if (!success) {
+          const updated = await this.prisma.project.updateMany({ where: claim, data: outcomeData });
+          failed = updated.count === 1;
+        }
+      } else if (nativeSelection && !success) {
         const updated = await this.prisma.project.updateMany({ where: { id: projectId, OR: [{ lastAnalyzedAt: null }, { lastAnalyzedAt: { lt: new Date(queuedAt) } }] }, data: outcomeData });
         failed = updated.count === 1;
       } else await this.prisma.project.update({ where: { id: projectId }, data: outcomeData });
-      if (failed) await this.events?.record('SCAN_FAILED', project.userId, projectId, 'analysis', `scan-failed:${projectId}:${queuedAt}`);
+      if (failed) await this.events?.record('SCAN_FAILED', project.userId, projectId, failureSource(lastFailure), `scan-failed:${projectId}:${queuedAt}`);
     }
   }
 
@@ -613,6 +647,7 @@ export class ScraperService implements OnApplicationBootstrap {
     tags?: string[],
     selection?: NativeSelection,
     measurementRequestedAt?: number,
+    subset?: { selected: string[]; revision: string },
   ) {
     let nativeSelection: NativeSelection | undefined;
     try { nativeSelection = selection === undefined ? undefined : normalizeNativeSelection(selection); }
@@ -629,23 +664,36 @@ export class ScraperService implements OnApplicationBootstrap {
     if (nativeSelection && project.lastAnalyzedAt && project.lastAnalyzedAt.getTime() >= measurementRequestedAt!) return { success: true, message: 'Результат этой задачи уже сохранён' };
     const customTags = normalizeTags(tags || []);
     if (nativeSelection && customTags.length) throw new BadRequestException('Нельзя совмещать обновление тегов проекта и кастомные теги');
-    const cost = nativeSelection ? nativeSelection.nativeTags.length : normalizeTags(project.tags.map(pt => pt.tag.name), customTags).length;
+    const now = Date.now();
+    const cooldown = retryDelayMs(project.analysisError, project.lastAnalysisAttemptAt, now);
+    if (cooldown > 0) throw new ConflictException(`Behance ограничил запросы. Подождите ${Math.ceil(cooldown / 1000)} с. Проверки не списаны.`);
+    let partial: PartialScan | undefined;
+    if (subset !== undefined) {
+      if (!userId || userId !== project.userId || nativeSelection || tags || !subset ||
+          !subset.revision || subset.revision !== project.updatedAt.toISOString()) {
+        throw new ConflictException('Проект изменился. Обновите отчёт и выберите теги заново.');
+      }
+      partial = { owner: userId, selected: validateSubset(subset.selected, project.tags.map(pt => pt.tag.name)) };
+    }
+    const cost = partial ? partial.selected.length : nativeSelection ? nativeSelection.nativeTags.length : normalizeTags(project.tags.map(pt => pt.tag.name), customTags).length;
     if (customTags.length && project.user.plan === Plan.FREE) throw new BadRequestException('Кастомные теги доступны на платных тарифах');
     if (!cost) throw new BadRequestException('У проекта нет тегов. Повторите импорт.');
     if (project.user.tagBalance < cost) throw new BadRequestException(`Недостаточно проверок: нужно ${cost}, доступно ${project.user.tagBalance}`);
     const claimed = await this.prisma.project.updateMany({
-      where: { id: projectId, analysisStatus: { in: [AnalysisStatus.IDLE, AnalysisStatus.FAILED] }, ...(nativeSelection ? { OR: [{ lastAnalyzedAt: null }, { lastAnalyzedAt: { lt: new Date(measurementRequestedAt!) } }] } : {}) },
-      data: { analysisStatus: AnalysisStatus.PENDING, analysisError: null, lastAnalysisAttemptAt: new Date() },
+      where: { id: projectId, ...(partial ? { userId: partial.owner, updatedAt: project.updatedAt } : {}), analysisStatus: { in: [AnalysisStatus.IDLE, AnalysisStatus.FAILED] }, ...(nativeSelection ? { OR: [{ lastAnalyzedAt: null }, { lastAnalyzedAt: { lt: new Date(measurementRequestedAt!) } }] } : {}) },
+      data: { analysisStatus: AnalysisStatus.PENDING, analysisError: null, lastAnalysisAttemptAt: new Date(now) },
     });
+    if (!claimed.count && partial) throw new ConflictException('Проект уже проверяется или изменился. Обновите отчёт.');
     if (!claimed.count) return { success: true, message: 'Проект уже в очереди' };
     try {
-      await this.scraperQueue.add('analyze-project', { projectId, tags: customTags.length ? customTags : undefined, initiatedByUser: !!userId, ...(nativeSelection ? { nativeSelection } : {}) },
-        { jobId: nativeSelection ? `analyze-native-${projectId}-${measurementRequestedAt}` : `analyze-${projectId}-${Date.now()}`, ...(nativeSelection ? { timestamp: measurementRequestedAt } : {}), removeOnComplete: true, removeOnFail: 50 });
+      await this.scraperQueue.add('analyze-project', { projectId, tags: customTags.length ? customTags : undefined, initiatedByUser: !!userId, ...(partial ? { partial } : {}), ...(nativeSelection ? { nativeSelection } : {}) },
+        { jobId: partial ? `selected-${projectId}-${now}` : nativeSelection ? `analyze-native-${projectId}-${measurementRequestedAt}` : `analyze-${projectId}-${Date.now()}`, ...(partial ? { timestamp: now } : nativeSelection ? { timestamp: measurementRequestedAt } : {}), removeOnComplete: true, removeOnFail: 50 });
     } catch (error) {
       const failureData = {
         analysisStatus: AnalysisStatus.FAILED, analysisError: 'Очередь временно недоступна. Повторите позже.',
       };
-      if (nativeSelection) await this.prisma.project.updateMany({ where: { id: projectId, OR: [{ lastAnalyzedAt: null }, { lastAnalyzedAt: { lt: new Date(measurementRequestedAt!) } }] }, data: failureData });
+      if (partial) await this.prisma.project.updateMany({ where: { id: projectId, userId: partial.owner, lastAnalysisAttemptAt: new Date(now), analysisStatus: AnalysisStatus.PENDING }, data: failureData });
+      else if (nativeSelection) await this.prisma.project.updateMany({ where: { id: projectId, OR: [{ lastAnalyzedAt: null }, { lastAnalyzedAt: { lt: new Date(measurementRequestedAt!) } }] }, data: failureData });
       else await this.prisma.project.update({ where: { id: projectId }, data: failureData });
       throw new BadRequestException('Очередь временно недоступна. Повторите позже.');
     }
@@ -737,9 +785,11 @@ export class ScraperService implements OnApplicationBootstrap {
       orderBy: { createdAt: 'desc' },
     });
 
+    const checkedAt = new Map<string, Date>();
     const historyByTag = new Map<string, number[]>();
     for (const h of histories) {
       if (!historyByTag.has(h.tagId)) {
+        checkedAt.set(h.tagId, h.createdAt);
         historyByTag.set(h.tagId, []);
       }
       historyByTag.get(h.tagId)!.push(h.rank);
@@ -762,6 +812,7 @@ export class ScraperService implements OnApplicationBootstrap {
 
       return {
         tag: pt.tag.name,
+        checkedAt: checkedAt.get(pt.tagId),
         currentRank: pt.currentRank,
         bestRank,
         previousRank,
