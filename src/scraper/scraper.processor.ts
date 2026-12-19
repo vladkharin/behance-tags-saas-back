@@ -1,3 +1,4 @@
+import type { PartialScan } from './scan-policy';
 import { Processor, WorkerHost } from '@nestjs/bullmq';
 import { Job } from 'bullmq';
 import { Logger } from '@nestjs/common';
@@ -21,6 +22,7 @@ export interface AnalyzeProjectJobData {
   tags?: string[];
   initiatedByUser?: boolean;
   nativeSelection?: unknown;
+  partial?: PartialScan;
 }
 
 export type ScraperJobData = ImportProjectJobData | AnalyzeProjectJobData;
@@ -81,6 +83,26 @@ export class ScraperProcessor extends WorkerHost {
         ) {
           throw new Error(
             'Native selection requires a valid analysis timestamp',
+          );
+        }
+        if (data.partial !== undefined) {
+          if (
+            nativeSelection ||
+            tags ||
+            !data.initiatedByUser ||
+            !data.partial?.owner ||
+            !Number.isSafeInteger(job.timestamp) ||
+            job.timestamp <= 0
+          ) {
+            throw new Error('Invalid partial scan job');
+          }
+          return this.scraperService.analyzeProjectPositions(
+            projectId,
+            undefined,
+            job.timestamp,
+            true,
+            undefined,
+            data.partial,
           );
         }
         return await this.scraperService.analyzeProjectPositions(

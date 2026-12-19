@@ -14,6 +14,7 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { CurrentUser } from '../common/decorators/user.decorator';
 import {
   AnalyzeProjectDto,
+  SelectedTagsDto,
   ImportCaseDto,
   ToggleAllTagsChartDto,
   ToggleScheduleDto,
@@ -76,7 +77,11 @@ export class ScraperController {
     @CurrentUser('id') userId: string,
     @Body() dto: ToggleScheduleDto,
   ) {
-    return await this.scraperService.toggleSchedule(id, userId, dto.isScheduled);
+    return await this.scraperService.toggleSchedule(
+      id,
+      userId,
+      dto.isScheduled,
+    );
   }
 
   /**
@@ -93,6 +98,23 @@ export class ScraperController {
       projectId,
       userId,
       dto.tags,
+    );
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Post(':id/analyze-selected')
+  async analyzeSelected(
+    @Param('id') projectId: string,
+    @CurrentUser('id') userId: string,
+    @Body() dto: SelectedTagsDto,
+  ) {
+    return this.scraperService.queueProjectAnalysis(
+      projectId,
+      userId,
+      undefined,
+      undefined,
+      undefined,
+      dto,
     );
   }
 
@@ -201,6 +223,10 @@ export class ScraperController {
     @CurrentUser('id') userId: string,
     @Body() dto: ToggleAllTagsChartDto,
   ) {
-    return await this.scraperService.toggleAllTagsOnChart(id, userId, dto.state);
+    return await this.scraperService.toggleAllTagsOnChart(
+      id,
+      userId,
+      dto.state,
+    );
   }
 }

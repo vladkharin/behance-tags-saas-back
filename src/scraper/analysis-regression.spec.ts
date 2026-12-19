@@ -1,3 +1,4 @@
+import { httpFailure } from './behance-response';
 import { ScraperService } from './scraper.service';
 import { AnalysisStatus } from '@prisma/client';
 
@@ -132,5 +133,71 @@ describe('Analysis outcomes and recovery', () => {
     await service.analyzeProjectPositions('p1', undefined, new Date('2026-10-01').getTime());
     expect(prisma.$transaction).not.toHaveBeenCalled();
     expect(prisma.user.updateMany).not.toHaveBeenCalled();
+  });
+
+  const selectedProject = () => ({
+    ...project(), updatedAt: new Date('2026-02-01'), analysisStatus: AnalysisStatus.IDLE,
+    user: { plan: 'FREE', tagBalance: 1 },
+    tags: [...project().tags, {tag:{name:'identity'},tagId:'t2',currentRank:2}],
+  });
+
+  it('only queues existing unique tags at the revision and cost the owner confirmed', async () => {
+    const row = selectedProject();
+    prisma.project.findFirst.mockResolvedValue(row);
+    const submit = (selected: string[], revision = row.updatedAt.toISOString()) =>
+      service.queueProjectAnalysis('p1','u1',undefined,undefined,undefined,{selected,revision});
+    for (const bad of [[],['other'],['design','design'],['identity','design']]) {
+      await expect(submit(bad)).rejects.toThrow();
+    }
+    await expect(submit(['design'],'stale')).rejects.toThrow();
+    expect(queue.add).not.toHaveBeenCalled();
+    await submit(['design']);
+    expect(queue.add).toHaveBeenCalledWith('analyze-project',expect.objectContaining({
+      partial: {owner:'u1',selected:['design']}, initiatedByUser:true,
+    }),expect.objectContaining({timestamp:expect.any(Number)}));
+    expect(prisma.project.updateMany.mock.calls[0][0].where).toMatchObject({userId:'u1',updatedAt:row.updatedAt});
+    prisma.project.updateMany.mockResolvedValue({count:0});
+    await expect(submit(['design'])).rejects.toThrow();
+    expect(queue.add).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves the full-scan date, other tags and history on a selected scan, including replay',async()=>{
+    jest.useFakeTimers();
+    const at = Date.now();
+    const row={...selectedProject(),analysisStatus:AnalysisStatus.PENDING,lastAnalysisAttemptAt:new Date(at)};
+    prisma.project.findUnique.mockResolvedValue(row);
+    prisma.projectTag.updateMany=jest.fn().mockResolvedValue({count:1});
+    mockBrowser(false);
+    const start=()=>service.analyzeProjectPositions('p1',undefined,at,true,undefined,{owner:'u1',selected:['design']});
+    const promise=start();
+    await jest.runAllTimersAsync();await promise;
+    expect(prisma.projectTag.updateMany).toHaveBeenCalledWith({where:{projectId:'p1',tagId:'t1',isActive:true},data:{currentRank:1}});
+    expect(prisma.projectTag.upsert).not.toHaveBeenCalled();
+    const completion=prisma.project.updateMany.mock.calls[1][0];
+    expect(completion.where.lastAnalysisAttemptAt).toEqual(new Date(at));
+    expect(completion.data.lastAnalyzedAt).toBeUndefined();
+    expect(prisma.user.updateMany.mock.calls[0][0].data.tagBalance.decrement).toBe(1);
+    row.analysisStatus=AnalysisStatus.IDLE;
+    await start();
+    row.analysisStatus=AnalysisStatus.PENDING;
+    row.lastAnalysisAttemptAt=new Date(at+1);
+    await start();
+    expect(prisma.user.updateMany).toHaveBeenCalledTimes(1);
+    expect(prisma.tagPositionHistory.create).toHaveBeenCalledTimes(1);
+  });
+  it('records a bounded provider diagnosis and stops immediate repeated requests', async()=>{
+    jest.useFakeTimers();
+    const record = jest.fn();
+    const svc=new ScraperService(prisma,{} as any,queue,{record} as any);
+    (svc as any).initBrowser=jest.fn().mockRejectedValue(httpFailure('metadata',403));
+    await svc.analyzeProjectPositions('p1');
+    expect(record.mock.calls[0][3]).toBe('analysis:metadata:403:HTTP_DENIED');
+    expect(prisma.user.updateMany).not.toHaveBeenCalled();
+    prisma.project.findFirst.mockResolvedValue({...project(),analysisError:prisma.project.update.mock.calls.at(-1)[0].data.analysisError,lastAnalysisAttemptAt:new Date()});
+    await expect(svc.queueProjectAnalysis('p1','u1')).rejects.toThrow(/Подождите/);
+    expect(queue.add).not.toHaveBeenCalled();
+    jest.advanceTimersByTime(61000);
+    await svc.queueProjectAnalysis('p1','u1');
+    expect(queue.add).toHaveBeenCalledTimes(1);
   });
 });
