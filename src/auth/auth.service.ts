@@ -167,6 +167,7 @@ export class AuthService {
       { id: user.id, email: user.email, createdAt: user.createdAt },
       {
         visitorId: dto.visitorId,
+        ...(dto.entryId ? {entryId: dto.entryId} : {}),
         acquisitionSource: dto.acquisitionSource,
         acquisitionLandingPath: dto.acquisitionLandingPath,
         analyticsInternal: dto.analyticsInternal,
