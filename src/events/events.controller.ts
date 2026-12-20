@@ -1,3 +1,4 @@
+import { ENTRY_SOURCES, type Entry } from './entry';
 import { Transform, type TransformFnParams } from 'class-transformer';
 import { CTA_IDS, type CtaId } from './interactions';
 import { ACQUISITION_SOURCES, PUBLIC_LANDING_PATTERN } from './acquisition';
@@ -41,6 +42,8 @@ import { CurrentUser } from '../common/decorators/user.decorator';
 import { Throttle } from '@nestjs/throttler';
 import { EventsService } from './events.service';
 export class VisitDto {
+  @IsOptional() @IsUUID('4') declare entryId?: string;
+  @IsOptional() @IsIn(ENTRY_SOURCES) declare entrySource?: string;
   @IsUUID() visitorId!: string;
   @MaxLength(200)
   @Matches(PUBLIC_LANDING_PATTERN)
@@ -60,6 +63,11 @@ export class VisitDto {
   @IsOptional()
   @IsBoolean()
   internal?: boolean;
+}
+function visitEntry(dto: VisitDto): [Entry] | [] {
+  return dto.entryId && dto.entrySource
+    ? [{ entryId: dto.entryId, entrySource: dto.entrySource }]
+    : [];
 }
 export class CtaDto extends VisitDto {
   @IsIn(CTA_IDS) cta!: CtaId;
@@ -92,6 +100,20 @@ export class EventsController {
       dto.landingPath,
       dto.internal,
       classifyTraffic(userAgent),
+      ...visitEntry(dto),
+    );
+  }
+  @Post('events/demo-preview')
+  @Throttle({ default: { limit: 20, ttl: 60000 } })
+  demo(@Body() dto: VisitDto, @Headers('user-agent') userAgent?: string) {
+    return this.events.demoPreview(
+      dto.visitorId,
+      dto.path,
+      dto.source,
+      dto.landingPath,
+      dto.internal,
+      classifyTraffic(userAgent),
+      ...visitEntry(dto),
     );
   }
   @Post('events/cta')
@@ -105,6 +127,7 @@ export class EventsController {
       dto.landingPath,
       dto.internal,
       classifyTraffic(userAgent),
+      ...visitEntry(dto),
     );
   }
   @Post('events/tag-helper')
@@ -121,6 +144,7 @@ export class EventsController {
       dto.landingPath,
       dto.internal,
       classifyTraffic(userAgent),
+      ...visitEntry(dto),
     );
   }
   @Post('events/tag-generator')
@@ -140,6 +164,7 @@ export class EventsController {
       dto.internal,
       classifyTraffic(userAgent),
       mode,
+      ...visitEntry(dto),
     );
   }
   @Post('events/case-tool')
@@ -158,6 +183,7 @@ export class EventsController {
       dto.landingPath,
       dto.internal,
       classifyTraffic(userAgent),
+      ...visitEntry(dto),
     );
   }
   @Post('events/report-viewed')

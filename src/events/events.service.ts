@@ -1,3 +1,4 @@
+import { entryStep, summarizeEntries, type Entry } from './entry';
 import {
   summarizeTagGenerator,
   summarizeTrafficQuality,
@@ -55,6 +56,7 @@ export type Milestone =
   | 'MAIL_FAILED'
   | 'PAGE_VISIT'
   | 'SCAN_FAILED'
+  | 'DEMO_PREVIEW'
   | 'CTA_CLICK'
   | 'TAG_HELPER_PREPARED'
   | 'TAG_HELPER_COPIED'
@@ -189,6 +191,7 @@ export class EventsService {
     user: { id: string; email: string; createdAt: Date },
     context: {
       visitorId?: string;
+      entryId?: string;
       acquisitionSource?: string;
       acquisitionLandingPath?: string;
       analyticsInternal?: boolean;
@@ -253,6 +256,24 @@ export class EventsService {
             validSource(context.acquisitionSource) &&
             cleanLanding(context.acquisitionLandingPath);
           const isInternal = explicitInternal || !!sticky;
+          const entryId = cleanVisitor(context.entryId);
+          const linked =
+            entryId && visitorId && !claimed && observed
+              ? await tx.productEvent.findFirst({
+                  where: {
+                    name: 'ENTRY_STEP',
+                    entityId: entryId,
+                    visitorId,
+                    trafficClass: 'browser',
+                    attributionKind: 'PAGE_VISIT',
+                    createdAt: {
+                      lte: user.createdAt,
+                      gte: new Date(user.createdAt.getTime() - 30 * 60_000),
+                    },
+                  },
+                  select: { source: true },
+                })
+              : null;
           await tx.productEvent.createMany({
             data: [
               {
@@ -278,6 +299,19 @@ export class EventsService {
                 isInternal,
                 dedupeKey: `REGISTERED:${user.id}:${user.id}`,
               },
+              ...(linked
+                ? [
+                    {
+                      name: 'ENTRY_SIGNUP',
+                      userId: user.id,
+                      entityId: entryId,
+                      visitorId,
+                      source: linked.source,
+                      isInternal,
+                      dedupeKey: 'entry-signup:' + user.id,
+                    },
+                  ]
+                : []),
             ],
             skipDuplicates: true,
           });
@@ -311,6 +345,7 @@ export class EventsService {
       trafficClass: TrafficClass;
     },
     internal: boolean,
+    entry?: Entry,
   ) {
     const { name, visitorId, entityId, trafficClass, attributionKind } = event;
     try {
@@ -322,6 +357,7 @@ export class EventsService {
       await this.prisma.productEvent.createMany({
         data: [
           { ...event, isInternal: internal === true || !!sticky, dedupeKey },
+          ...entryStep(entry, event, internal === true || !!sticky),
         ],
         skipDuplicates: true,
       });
@@ -350,6 +386,7 @@ export class EventsService {
     landingPath?: string,
     internal = false,
     trafficClass: TrafficClass = 'unknown',
+    entry?: Entry,
   ) {
     const visitorId = cleanVisitor(rawVisitorId);
     const cleanPath = cleanLanding(path);
@@ -372,6 +409,34 @@ export class EventsService {
         trafficClass,
       },
       internal,
+      entry,
+    );
+  }
+
+  async demoPreview(
+    rawVisitorId: string,
+    path: string,
+    source: string,
+    landingPath?: string,
+    internal = false,
+    trafficClass: TrafficClass = 'unknown',
+    entry?: Entry,
+  ) {
+    const visitorId = cleanVisitor(rawVisitorId);
+    if (!visitorId || path !== '/demo' || !validSource(source))
+      throw new BadRequestException('Некорректное демо');
+    return this.observe(
+      {
+        name: 'DEMO_PREVIEW',
+        entityId: path,
+        visitorId,
+        source,
+        trafficClass,
+        landingPath: cleanLanding(landingPath),
+        attributionKind: 'client-utility',
+      },
+      internal,
+      entry,
     );
   }
 
@@ -383,6 +448,7 @@ export class EventsService {
     landingPath?: string,
     internal = false,
     trafficClass: TrafficClass = 'unknown',
+    entry?: Entry,
   ) {
     const visitorId = cleanVisitor(rawVisitorId);
     if (
@@ -404,6 +470,7 @@ export class EventsService {
         trafficClass,
       },
       internal,
+      entry,
     );
   }
 
@@ -415,6 +482,7 @@ export class EventsService {
     landingPath?: string,
     internal = false,
     trafficClass: TrafficClass = 'unknown',
+    entry?: Entry,
   ) {
     const visitorId = cleanVisitor(rawVisitorId);
     if (
@@ -436,6 +504,7 @@ export class EventsService {
         trafficClass,
       },
       internal,
+      entry,
     );
   }
 
@@ -448,6 +517,7 @@ export class EventsService {
     internal = false,
     trafficClass: TrafficClass = 'unknown',
     mode?: unknown,
+    entry?: Entry,
   ) {
     const visitorId = cleanVisitor(rawVisitorId);
     if (
@@ -470,6 +540,7 @@ export class EventsService {
         trafficClass,
       },
       internal,
+      entry,
     );
   }
 
@@ -482,6 +553,7 @@ export class EventsService {
     landingPath?: string,
     internal = false,
     trafficClass: TrafficClass = 'unknown',
+    entry?: Entry,
   ) {
     const visitorId = cleanVisitor(rawVisitorId);
     if (
@@ -504,6 +576,7 @@ export class EventsService {
         trafficClass,
       },
       internal,
+      entry,
     );
   }
 
@@ -521,7 +594,9 @@ export class EventsService {
               createdAt: true,
               productEvents: {
                 where: {
-                  name: { in: [...FUNNEL_STAGES, 'PAYMENT_COMPLETED'] },
+                  name: {
+                    in: [...FUNNEL_STAGES, 'PAYMENT_COMPLETED', 'ENTRY_SIGNUP'],
+                  },
                   OR: [{ createdAt: { gte: since } }, { name: 'REGISTERED' }],
                 },
                 select: {
@@ -542,6 +617,10 @@ export class EventsService {
             where: {
               OR: [
                 { name: 'PAGE_VISIT' },
+                {
+                  name: 'ENTRY_STEP',
+                  createdAt: { gte: new Date(since.getTime() - 86400000) },
+                },
                 { name: 'REGISTERED' },
                 { name: 'CTA_CLICK' },
                 { name: TAG_HELPER_EVENTS.prepare },
@@ -644,6 +723,13 @@ export class EventsService {
         );
         return {
           since,
+          entries: summarizeEntries(
+            browserEvents,
+            eligibleUsers,
+            internalVisitors,
+            since,
+            now,
+          ),
           trafficQuality: summarizeTrafficQuality(
             observations,
             internalVisitors,

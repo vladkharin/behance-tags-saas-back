@@ -57,6 +57,7 @@ export class RegisterDto {
   @Type(() => PendingProjectDto)
   pendingProject?: PendingProjectDto;
 
+  @IsOptional() @IsUUID('4') entryId?: string;
   @IsOptional() @IsUUID() visitorId?: string;
   @IsOptional() @IsIn(ACQUISITION_SOURCES) acquisitionSource?: string;
 
