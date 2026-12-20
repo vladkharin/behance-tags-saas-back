@@ -116,3 +116,17 @@ it('counts only observed external entries, binds one registration and excludes s
     summarizeEntries(events, [user], new Set([visitorId]), new Date(0), now),
   ).toEqual([]);
 });
+
+it.each(['telegram-cover', 'telegram-review'])(
+  'counts %s review visits once and excludes QA',
+  (entrySource) => {
+    const visit = step('PAGE_VISIT', '/demo', { entryId, entrySource });
+    const check = {
+      ...step('PAGE_VISIT', '/demo', { entryId: other, entrySource }),
+      isInternal: true,
+    };
+    expect(
+      summarizeEntries([visit, visit, check], [], new Set(), new Date(0), now),
+    ).toMatchObject([{ source: entrySource, entries: 1, scans: 0 }]);
+  },
+);

@@ -10,6 +10,8 @@ export const ENTRY_SOURCES = [
   'dsgners-stats',
   'dsgners-diary',
   'dsgners-control',
+  'telegram-review',
+  'telegram-cover',
   'unikist',
   'product-radar',
   'toools',
