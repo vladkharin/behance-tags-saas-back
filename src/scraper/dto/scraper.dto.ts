@@ -1,4 +1,7 @@
+import { Transform } from 'class-transformer';
 import {
+  ArrayMinSize,
+  IsIn,
   IsUUID,
   IsInt,
   Min,
@@ -12,13 +15,31 @@ import {
   MaxLength,
 } from 'class-validator';
 
+export class ProjectIdeasDto {
+  @IsIn(['save', 'remove'])
+  action!: 'save' | 'remove';
+
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(500)
+  @IsString({ each: true })
+  @MaxLength(120, { each: true })
+  phrases!: string[];
+}
+
+// Do not coerce the string "false" to true under implicit conversion.
+const rawLabel = ({ obj }: { obj: Record<string, unknown> }) =>
+  obj.isCompetitor;
+
 export class ProjectLabelDto {
+  @Transform(rawLabel)
   @IsBoolean()
   isCompetitor!: boolean;
 }
 
 export class ImportCaseDto {
   @IsOptional()
+  @Transform(rawLabel)
   @IsBoolean()
   isCompetitor?: boolean;
 

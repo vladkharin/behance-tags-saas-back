@@ -79,7 +79,7 @@ function setup(scenario: Scenario) {
       updateMany: forbidden(),
     },
     user: { updateMany: forbidden() },
-    tag: { upsert: forbidden() },
+    tag: { createMany: forbidden(), findMany: forbidden() },
     projectTag: {
       upsert: forbidden(),
       update: forbidden(),
@@ -248,7 +248,8 @@ function assertNoResultsOrSelectionWrites(harness: Harness) {
     harness.prisma.$transaction,
     harness.prisma.project.updateMany,
     harness.prisma.user.updateMany,
-    harness.prisma.tag.upsert,
+    harness.prisma.tag.createMany,
+    harness.prisma.tag.findMany,
     ...Object.values(harness.prisma.projectTag),
     ...Object.values(harness.prisma.tagPositionHistory),
     harness.prisma.productEvent.createMany,
@@ -326,7 +327,10 @@ describe('Provider failures through real scanner workflows without live IO', () 
           harness.prisma,
         );
       });
-      harness.prisma.tag.upsert.mockResolvedValue({ id: 'fixture-native-tag' });
+      harness.prisma.tag.createMany.mockResolvedValue({ count: 0 });
+      harness.prisma.tag.findMany.mockResolvedValue([
+        { id: 'fixture-native-tag', name: 'ui ux' },
+      ]);
       harness.prisma.projectTag.upsert.mockImplementation((argument) => {
         const args = argument as { update: Record<string, unknown> };
         Object.assign(inactiveRelation, args.update);

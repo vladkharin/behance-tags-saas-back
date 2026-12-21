@@ -18,6 +18,7 @@ import {
   SelectedTagsDto,
   ImportCaseDto,
   ProjectLabelDto,
+  ProjectIdeasDto,
   QuoteIdDto,
   ConfirmImportDto,
   ToggleAllTagsChartDto,
@@ -87,6 +88,16 @@ export class ScraperController {
     @Body() dto: ConfirmImportDto,
   ) {
     return this.scraperService.quotes.confirm(userId, dto.id, dto.cost);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Patch('projects/:id/ideas')
+  updateIdeas(
+    @Param('id') id: string,
+    @CurrentUser('id') owner: string,
+    @Body() dto: ProjectIdeasDto,
+  ) {
+    return this.scraperService.updateIdeas(id, owner, dto.action, dto.phrases);
   }
 
   @UseGuards(JwtAuthGuard)
