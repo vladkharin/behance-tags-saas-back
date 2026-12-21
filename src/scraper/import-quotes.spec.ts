@@ -61,25 +61,29 @@ describe('Exact import authorization', () => {
     await quotes.confirm(owner, id, 3);
     expect(db.project.findUnique).toHaveBeenCalledTimes(3);
     for (const [query] of db.project.findUnique.mock.calls) {
-      expect(query.where).toEqual({
-        userId_behanceId: { userId: owner, behanceId: '123' },
+      expect(query).toMatchObject({
+        where: {
+          userId_behanceId: { userId: owner, behanceId: '123' },
+        },
       });
     }
-    expect(db.project.create).toHaveBeenCalledWith({
-      data: expect.objectContaining({
+    expect((db.project.create.mock.calls as unknown[][])[0][0]).toMatchObject({
+      data: {
         userId: owner,
         isCompetitor: false,
         isScheduled: true,
-      }),
+      },
     });
   });
   it('previews and persists a new competitor without starting automatic scans', async () => {
     const { quotes, db } = fixture();
     const { id } = await quotes.start('second', url, [], true);
-    await quotes.prepare('second', id, async () => ({
-      name: 'case',
-      tags: [{ title: 'Logo' }],
-    }));
+    await quotes.prepare('second', id, () =>
+      Promise.resolve({
+        name: 'case',
+        tags: [{ title: 'Logo' }],
+      }),
+    );
     await expect(quotes.status('second', id)).resolves.toMatchObject({
       existing: false,
       isCompetitor: true,
@@ -88,13 +92,13 @@ describe('Exact import authorization', () => {
       owner: 'second',
     });
     await quotes.confirm('second', id, 1);
-    expect(db.project.create).toHaveBeenCalledWith({
-      data: expect.objectContaining({
+    expect((db.project.create.mock.calls as unknown[][])[0][0]).toMatchObject({
+      data: {
         userId: 'second',
         behanceId: '123',
         isCompetitor: true,
         isScheduled: false,
-      }),
+      },
     });
   });
   it('keeps label and schedule on reimport and expires a quote if the label changed', async () => {

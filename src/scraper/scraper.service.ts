@@ -124,6 +124,17 @@ function getDemoShowcaseHistory() {
   return history;
 }
 
+// Tag is a shared dictionary. Only the project relation and its history belong
+// to the observer. Empty-update Prisma upserts can race on first use of a name.
+async function resolveTagIds(tx: Prisma.TransactionClient, names: string[]) {
+  const keys = [...new Set(names)].sort();
+  if (!keys.length) return new Map<string, string>();
+  await tx.tag.createMany({ data: keys.map(name => ({ name })), skipDuplicates: true });
+  const rows = await tx.tag.findMany({ where: { name: { in: keys } }, select: { name: true, id: true } });
+  if (rows.length !== keys.length) throw new Error('Tag dictionary incomplete');
+  return new Map(rows.map(row => [row.name, row.id]));
+}
+
 @Injectable()
 export class ScraperService implements OnApplicationBootstrap {
   private readonly logger = new Logger(ScraperService.name);
@@ -436,17 +447,13 @@ export class ScraperService implements OnApplicationBootstrap {
             await tx.project.update({ where: { id: projectId, userId }, data: projectData });
           }
           if (!nativeSelection && Array.isArray(data.tags)) {
-            for (const t of data.tags) {
-              const name = normalizeTags([t.title])[0];
-              if (!name) continue;
-              const tagRecord = await tx.tag.upsert({
-                where: { name },
-                update: {},
-                create: { name },
-              });
+            const names = normalizeTags(data.tags.map(t => t.title));
+            const ids = await resolveTagIds(tx, names);
+            for (const name of names) {
+              const tagId = ids.get(name)!;
               await tx.projectTag.upsert({
-                where: { projectId_tagId: { projectId, tagId: tagRecord.id } },
-                update: {}, create: { projectId, tagId: tagRecord.id },
+                where: { projectId_tagId: { projectId, tagId } },
+                update: {}, create: { projectId, tagId },
               });
             }
           }
@@ -625,6 +632,7 @@ export class ScraperService implements OnApplicationBootstrap {
             if (charged.count !== 1) throw new BadRequestException('Недостаточно проверок');
             if (nativeSelection) await replaceNativeSelection(tx, projectId, combinedTags);
             await tx.productEvent.createMany({ data: [{ name: 'SCAN_COMPLETED', userId: project.userId, entityId: projectId, source: initiatedByUser ? 'user' : 'scheduled', dedupeKey: `scan:${projectId}:${queuedAt}` }], skipDuplicates: true });
+            const ids = await resolveTagIds(tx, partial ? [] : results.map(r => r.name));
             for (const result of results) {
               if (partial) {
                 const tagId = project.tags.find(t => t.tag.name === result.name)!.tagId;
@@ -635,12 +643,12 @@ export class ScraperService implements OnApplicationBootstrap {
                 await tx.tagPositionHistory.create({ data: { projectId, tagId, rank: result.rank } });
                 continue;
               }
-              const tagRec = await tx.tag.upsert({ where: { name: result.name }, update: {}, create: { name: result.name } });
+              const tagId = ids.get(result.name)!;
               await tx.projectTag.upsert({
-                where: { projectId_tagId: { projectId, tagId: tagRec.id } },
-                update: { currentRank: result.rank, isActive: true, ...(nativeSelection ? { onChart: true } : {}) }, create: { projectId, tagId: tagRec.id, currentRank: result.rank, ...(nativeSelection ? { onChart: true } : {}) },
+                where: { projectId_tagId: { projectId, tagId } },
+                update: { currentRank: result.rank, isActive: true, ...(nativeSelection ? { onChart: true } : {}) }, create: { projectId, tagId, currentRank: result.rank, ...(nativeSelection ? { onChart: true } : {}) },
               });
-              await tx.tagPositionHistory.create({ data: { projectId, tagId: tagRec.id, rank: result.rank } });
+              await tx.tagPositionHistory.create({ data: { projectId, tagId, rank: result.rank } });
             }
           });
           success = true;

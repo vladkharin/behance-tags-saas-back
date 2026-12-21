@@ -15,7 +15,7 @@ describe('Analysis outcomes and recovery', () => {
       project: { findUnique: jest.fn().mockResolvedValue(project()), findFirst: jest.fn().mockResolvedValue(project()),
         update: jest.fn(), updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
       user: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
-      tag: { upsert: jest.fn().mockResolvedValue({ id: 't1' }) },
+      tag: { createMany: jest.fn(), findMany: jest.fn().mockResolvedValue([{ id: 't1', name: 'design' }]) },
       projectTag: { upsert: jest.fn() },
       tagPositionHistory: { findMany: jest.fn().mockResolvedValue([]), create: jest.fn() },
     };
@@ -136,8 +136,8 @@ describe('Analysis outcomes and recovery', () => {
     const analysis = service.analyzeProjectPositions('p1');
     await jest.runAllTimersAsync();
     await analysis;
-    expect(prisma.tag.upsert).toHaveBeenCalledTimes(1);
-    expect(prisma.tag.upsert).toHaveBeenCalledWith(expect.objectContaining({ where: { name: 'design' } }));
+    expect(prisma.tag.createMany).toHaveBeenCalledTimes(1);
+    expect(prisma.tag.createMany).toHaveBeenCalledWith({ data: [{ name: 'design' }], skipDuplicates: true });
     expect(prisma.projectTag.upsert).toHaveBeenCalledTimes(1);
     expect(prisma.user.updateMany).toHaveBeenCalledWith(expect.objectContaining({ data: { tagBalance: { decrement: 1 } } }));
     expect(prisma.project.update).not.toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ title: 'Updated' }) }));
