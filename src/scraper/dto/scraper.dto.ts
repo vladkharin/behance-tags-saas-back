@@ -12,7 +12,16 @@ import {
   MaxLength,
 } from 'class-validator';
 
+export class ProjectLabelDto {
+  @IsBoolean()
+  isCompetitor!: boolean;
+}
+
 export class ImportCaseDto {
+  @IsOptional()
+  @IsBoolean()
+  isCompetitor?: boolean;
+
   @IsUrl({}, { message: 'Укажите корректный URL кейса Behance' })
   @IsNotEmpty({ message: 'URL кейса обязателен' })
   url!: string;

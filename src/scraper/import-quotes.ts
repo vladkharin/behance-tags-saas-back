@@ -14,6 +14,7 @@ type Pending = {
   url: string;
   behanceId: string;
   custom: string[];
+  isCompetitor: boolean;
 };
 type Preview = {
   state: 'ready';
@@ -29,16 +30,6 @@ type Preview = {
   revision: string | null;
 };
 type Quote = Omit<Pending, 'state'> & Preview;
-class ProjectAccountConflict extends ConflictException {
-  constructor() {
-    super({
-      statusCode: 409,
-      code: 'PROJECT_IN_ANOTHER_ACCOUNT',
-      message:
-        'Этот кейс уже добавлен в другой аккаунт BeRanked. Проверки не списаны.',
-    });
-  }
-}
 type Stored =
   | Pending
   | Quote
@@ -74,10 +65,10 @@ async function context(db: Db, owner: string, input: Omit<Pending, 'state'>) {
   if (input.custom.length && plan === Plan.FREE)
     throw new BadRequestException('Свои фразы доступны на платных тарифах.');
   const project = await db.project.findUnique({
-    where: { behanceId: input.behanceId },
+    where: { userId_behanceId: { userId: owner, behanceId: input.behanceId } },
     include: { tags: { include: { tag: true } } },
   });
-  if (project && project.userId !== owner) throw new ProjectAccountConflict();
+  if (project && project.userId !== owner) expired();
   if (
     project?.analysisStatus === AnalysisStatus.PENDING ||
     project?.analysisStatus === AnalysisStatus.PROCESSING
@@ -101,7 +92,8 @@ async function context(db: Db, owner: string, input: Omit<Pending, 'state'>) {
   );
   return {
     balance: user.tagBalance,
-    scheduled: project?.isScheduled ?? true,
+    scheduled: project?.isScheduled ?? !input.isCompetitor,
+    isCompetitor: project?.isCompetitor ?? input.isCompetitor === true,
     projectId: project?.id ?? null,
     revision: project?.updatedAt.toISOString() ?? null,
     tracked,
@@ -124,7 +116,12 @@ export class ImportQuotes {
     private readonly db: PrismaService,
     private readonly queue: Queue,
   ) {}
-  async start(owner: string, url: string, tags: string[] = []) {
+  async start(
+    owner: string,
+    url: string,
+    tags: string[] = [],
+    isCompetitor = false,
+  ) {
     let parsed: URL;
     try {
       parsed = new URL(url);
@@ -144,6 +141,7 @@ export class ImportQuotes {
       throw new BadRequestException('Нужна ссылка на проект Behance.');
     const input: Pending = {
       state: 'pending',
+      isCompetitor: isCompetitor === true,
       url: 'https://www.behance.net' + parsed.pathname,
       behanceId,
       custom: normalizeTags(tags ?? []),
@@ -194,20 +192,18 @@ export class ImportQuotes {
         cost: phrases.length,
         balance: ctx.balance,
         scheduled: ctx.scheduled,
+        isCompetitor: ctx.isCompetitor,
         projectId: ctx.projectId,
         revision: ctx.revision,
         tracked: ctx.tracked,
         expiresAt: Date.now() + 600000,
       };
-    } catch (error) {
-      result =
-        error instanceof ProjectAccountConflict
-          ? { state: 'accountConflict' }
-          : {
-              state: 'failed',
-              message:
-                'Не удалось получить состав проекта. Проверьте ссылку и повторите расчёт позже.',
-            };
+    } catch {
+      result = {
+        state: 'failed',
+        message:
+          'Не удалось получить состав проекта. Проверьте ссылку и повторите расчёт позже.',
+      };
     }
     // An abandoned or duplicate worker must not extend an already spent quote.
     if ((await this.read(owner, id)).state === 'pending')
@@ -216,7 +212,8 @@ export class ImportQuotes {
   async status(owner: string, id: string) {
     const data = await this.read(owner, id);
     if (data.state === 'pending') return { state: data.state };
-    if (data.state === 'accountConflict') throw new ProjectAccountConflict();
+    // Old workers may have left a pre-migration conflict for up to ten minutes.
+    if (data.state === 'accountConflict') expired();
     if (data.state === 'failed') return data;
     const { title, behanceId, url, phrases, cost, balance, expiresAt } = data;
     return {
@@ -224,6 +221,8 @@ export class ImportQuotes {
       id,
       owner,
       scheduled: data.scheduled,
+      isCompetitor: data.isCompetitor === true,
+      existing: data.projectId !== null,
       title,
       behanceId,
       url,
@@ -251,6 +250,8 @@ export class ImportQuotes {
         if (
           quote.expiresAt <= Date.now() ||
           ctx.projectId !== quote.projectId ||
+          ctx.isCompetitor !== (quote.isCompetitor === true) ||
+          ctx.scheduled !== quote.scheduled ||
           ctx.revision !== quote.revision ||
           !sameTags(ctx.tracked, quote.tracked) ||
           !sameTags(combine(ctx, quote.native, quote.custom), quote.phrases)
@@ -283,7 +284,13 @@ export class ImportQuotes {
           return tx.project.findUniqueOrThrow({ where: { id: ctx.projectId } });
         }
         const created = await tx.project.create({
-          data: { ...data, behanceId: quote.behanceId, userId: owner },
+          data: {
+            ...data,
+            behanceId: quote.behanceId,
+            userId: owner,
+            isCompetitor: ctx.isCompetitor,
+            isScheduled: ctx.scheduled,
+          },
         });
         await tx.productEvent.createMany({
           data: [
@@ -298,18 +305,11 @@ export class ImportQuotes {
         });
         return created;
       })
-      .catch(async (e: unknown) => {
+      .catch((e: unknown) => {
         if (
           e instanceof Prisma.PrismaClientKnownRequestError &&
           e.code === 'P2002'
         ) {
-          // A concurrent import may have claimed this gallery after the last read.
-          const existing = await this.db.project.findUnique({
-            where: { behanceId: quote.behanceId },
-            select: { userId: true },
-          });
-          if (existing && existing.userId !== owner)
-            throw new ProjectAccountConflict();
           expired();
         }
         throw e;
