@@ -786,11 +786,14 @@ export class ScraperService implements OnApplicationBootstrap {
     });
 
     const checkedAt = new Map<string, Date>();
+    const previousCheckedAt = new Map<string, Date>();
     const historyByTag = new Map<string, number[]>();
     for (const h of histories) {
       if (!historyByTag.has(h.tagId)) {
         checkedAt.set(h.tagId, h.createdAt);
         historyByTag.set(h.tagId, []);
+      } else if (historyByTag.get(h.tagId)!.length === 1) {
+        previousCheckedAt.set(h.tagId, h.createdAt);
       }
       historyByTag.get(h.tagId)!.push(h.rank);
     }
@@ -813,6 +816,7 @@ export class ScraperService implements OnApplicationBootstrap {
       return {
         tag: pt.tag.name,
         checkedAt: checkedAt.get(pt.tagId),
+        previousCheckedAt: previousCheckedAt.get(pt.tagId),
         currentRank: pt.currentRank,
         bestRank,
         previousRank,
