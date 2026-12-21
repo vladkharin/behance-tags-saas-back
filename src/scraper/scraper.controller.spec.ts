@@ -8,7 +8,7 @@ describe('ScraperController', () => {
 
   beforeEach(async () => {
     service = {
-      queueImportCase: jest.fn().mockResolvedValue({ id: 'proj-1', url: 'https://behance.net/gallery/1/test' }),
+      quotes: {confirm: jest.fn().mockResolvedValue({id:'proj-1'})},
       toggleSchedule: jest.fn().mockResolvedValue({ id: 'proj-1', isScheduled: true }),
       queueProjectAnalysis: jest.fn().mockResolvedValue({ success: true, message: 'Queued' }),
       getProjectAnalyticsHistory: jest.fn().mockResolvedValue({ history: [] }),
@@ -30,15 +30,11 @@ describe('ScraperController', () => {
 
   it('delegates importCase to ScraperService', async () => {
     const res = await controller.importCase('user-1', {
-      url: 'https://behance.net/gallery/1/test',
+      id: 'quote', cost: 5,
     });
 
     expect(res).toHaveProperty('id', 'proj-1');
-    expect(service.queueImportCase).toHaveBeenCalledWith(
-      'https://behance.net/gallery/1/test',
-      'user-1',
-      undefined,
-    );
+    expect(service.quotes.confirm).toHaveBeenCalledWith('user-1','quote',5);
   });
 
   it('delegates toggleSchedule to ScraperService', async () => {

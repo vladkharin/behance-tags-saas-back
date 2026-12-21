@@ -1,4 +1,7 @@
 import {
+  IsUUID,
+  IsInt,
+  Min,
   IsArray,
   IsBoolean,
   IsNotEmpty,
@@ -20,6 +23,18 @@ export class ImportCaseDto {
   @IsString({ each: true })
   @MaxLength(120, { each: true })
   tags?: string[];
+}
+
+export class QuoteIdDto {
+  @IsUUID('4', {
+    message: 'Обновите страницу и сначала рассчитайте стоимость.',
+  })
+  id!: string;
+}
+export class ConfirmImportDto extends QuoteIdDto {
+  @IsInt()
+  @Min(1)
+  cost!: number;
 }
 
 export class ToggleScheduleDto {

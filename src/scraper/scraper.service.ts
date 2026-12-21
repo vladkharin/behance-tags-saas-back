@@ -1,3 +1,4 @@
+import { ImportQuotes, sameTags, type ConfirmedImport } from './import-quotes';
 import { failureSource, retryDelayMs, validateSubset, type PartialScan } from './scan-policy';
 import { Optional } from '@nestjs/common';
 import { EventsService } from '../events/events.service';
@@ -134,6 +135,19 @@ export class ScraperService implements OnApplicationBootstrap {
     @InjectQueue('scraper-queue') private readonly scraperQueue: Queue,
     @Optional() private readonly events?: EventsService,
   ) {}
+
+  get quotes() { return new ImportQuotes(this.prisma, this.scraperQueue); }
+
+  async prepareImport(owner: string, id: string) {
+    return this.quotes.prepare(owner, id, async (url, behanceId) => {
+      const instance = await this.initBrowser();
+      try {
+        return await this.fetchProjectStats(instance.page, behanceId, undefined, url);
+      } finally {
+        await this.closeBrowser(instance.browser);
+      }
+    });
+  }
 
   async onApplicationBootstrap() {
     await this.expirePlans();
@@ -480,7 +494,7 @@ export class ScraperService implements OnApplicationBootstrap {
     }
   }
 
-  async analyzeProjectPositions(projectId: string, customTags?: string[], queuedAt = Date.now(), initiatedByUser = false, selection?: NativeSelection, partial?: PartialScan) {
+  async analyzeProjectPositions(projectId: string, customTags?: string[], queuedAt = Date.now(), initiatedByUser = false, selection?: NativeSelection, partial?: PartialScan, confirmed?: ConfirmedImport) {
     let nativeSelection: NativeSelection | undefined;
     try { nativeSelection = selection === undefined ? undefined : normalizeNativeSelection(selection); }
     catch { throw new BadRequestException('Некорректные параметры обновления тегов'); }
@@ -498,6 +512,9 @@ export class ScraperService implements OnApplicationBootstrap {
       id: projectId, userId: project.userId, lastAnalysisAttemptAt: new Date(queuedAt),
       analysisStatus: { in: [AnalysisStatus.PENDING, AnalysisStatus.PROCESSING] },
     };
+    if (confirmed && (!initiatedByUser || nativeSelection || partial || customTags ||
+        !confirmed.owner || confirmed.owner !== project.userId || project.lastAnalysisAttemptAt?.getTime() !== queuedAt ||
+        (project.analysisStatus !== AnalysisStatus.PENDING && project.analysisStatus !== AnalysisStatus.PROCESSING))) return;
     if (partial && (!initiatedByUser || nativeSelection || customTags || project.userId !== partial.owner ||
         project.lastAnalysisAttemptAt?.getTime() !== queuedAt ||
         (project.analysisStatus !== AnalysisStatus.PENDING && project.analysisStatus !== AnalysisStatus.PROCESSING))) return;
@@ -511,16 +528,26 @@ export class ScraperService implements OnApplicationBootstrap {
         return;
       }
     }
-    const combinedTags = partial ? partial.selected : nativeSelection ? nativeSelection.nativeTags : normalizeTags(dbTags, customTags || []);
+    const invalidQuote = confirmed && (confirmed.cost !== confirmed.phrases.length ||
+      !sameTags(normalizeTags(dbTags), confirmed.tracked) ||
+      !sameTags(normalizeTags(confirmed.phrases), confirmed.phrases) ||
+      (confirmed.custom.length > 0 && (project.user.plan === Plan.FREE ||
+        (project.user.planExpiresAt && project.user.planExpiresAt.getTime() <= Date.now()))));
+    if (invalidQuote) {
+      await this.prisma.project.updateMany({ where: claim, data: { analysisStatus: AnalysisStatus.FAILED,
+        analysisError: 'Состав или тариф изменился. Пересчитайте стоимость. Проверки не списаны.' } });
+      return;
+    }
+    const combinedTags = confirmed ? confirmed.phrases : partial ? partial.selected : nativeSelection ? nativeSelection.nativeTags : normalizeTags(dbTags, customTags || []);
     const cost = combinedTags.length;
     if (cost === 0 || project.user.tagBalance < cost) {
-      await this.prisma.project.updateMany({ where: partial ? claim : { id: projectId }, data: {
+      await this.prisma.project.updateMany({ where: partial || confirmed ? claim : { id: projectId }, data: {
         analysisStatus: AnalysisStatus.FAILED,
         analysisError: cost === 0 ? 'У проекта нет тегов. Повторите импорт.' : `Недостаточно проверок: нужно ${cost}, доступно ${project.user.tagBalance}.`,
       } });
       return;
     }
-    if (partial) {
+    if (partial || confirmed) {
       const current = await this.prisma.project.updateMany({ where: claim, data: { analysisStatus: AnalysisStatus.PROCESSING, analysisError: null } });
       if (!current.count) return;
     } else await this.prisma.project.update({ where: { id: projectId }, data: { analysisStatus: AnalysisStatus.PROCESSING, analysisError: null } });
@@ -537,6 +564,9 @@ export class ScraperService implements OnApplicationBootstrap {
           instance = await this.initBrowser();
 
           const latestData = await this.fetchProjectStats(instance.page, project.behanceId, undefined, project.url || undefined);
+          if (confirmed && (!latestData || !sameTags(normalizeTags(latestData.tags.map(tag => tag.title)), confirmed.native))) {
+            throw new BadRequestException('Теги Behance изменились. Повторите расчёт. Проверки не списаны.');
+          }
           if (nativeSelection && (!latestData || JSON.stringify(normalizeNativeSelectionTags(latestData.tags.map(tag => tag.title)).sort()) !== JSON.stringify([...nativeSelection.nativeTags].sort()))) {
             throw new BadRequestException('Теги проекта изменились. Обновление остановлено; прежний набор сохранён. Проверки не списаны.');
           }
@@ -573,7 +603,7 @@ export class ScraperService implements OnApplicationBootstrap {
           await this.prisma.$transaction(async tx => {
             // A replayed BullMQ job must not charge or write measurements twice.
             const completed = await tx.project.updateMany({
-              where: partial ? claim : { id: projectId, OR: [{ lastAnalyzedAt: null }, { lastAnalyzedAt: { lt: new Date(queuedAt) } }] },
+              where: partial || confirmed ? claim : { id: projectId, OR: [{ lastAnalyzedAt: null }, { lastAnalyzedAt: { lt: new Date(queuedAt) } }] },
               data: { ...(!partial ? { lastAnalyzedAt: new Date() } : {}), analysisStatus: AnalysisStatus.IDLE, analysisError: null,
                 ...(latestData ? { title: latestData.name || project.title,
                   views: latestData.stats?.views?.all ?? project.views,
@@ -582,6 +612,12 @@ export class ScraperService implements OnApplicationBootstrap {
               },
             });
             if (completed.count !== 1) return;
+            if (confirmed) {
+              const active = await tx.projectTag.findMany({ where: { projectId, isActive: true }, include: { tag: true } });
+              if (!sameTags(normalizeTags(active.map(t => t.tag.name)), confirmed.tracked)) {
+                throw new BadRequestException('Состав тегов изменился. Проверки не списаны.');
+              }
+            }
             const charged = await tx.user.updateMany({
               where: { id: project.userId, tagBalance: { gte: cost } },
               data: { tagBalance: { decrement: cost } },
@@ -627,7 +663,7 @@ export class ScraperService implements OnApplicationBootstrap {
         analysisError: success ? null : lastFailure instanceof BadRequestException ? lastFailure.message : providerUserError(lastFailure, 'Не удалось получить данные Behance. Проверки не списаны. Повторите позже.'),
       };
       let failed = !success;
-      if (partial) {
+      if (partial || confirmed) {
         if (!success) {
           const updated = await this.prisma.project.updateMany({ where: claim, data: outcomeData });
           failed = updated.count === 1;
@@ -786,11 +822,14 @@ export class ScraperService implements OnApplicationBootstrap {
     });
 
     const checkedAt = new Map<string, Date>();
+    const previousCheckedAt = new Map<string, Date>();
     const historyByTag = new Map<string, number[]>();
     for (const h of histories) {
       if (!historyByTag.has(h.tagId)) {
         checkedAt.set(h.tagId, h.createdAt);
         historyByTag.set(h.tagId, []);
+      } else if (historyByTag.get(h.tagId)!.length === 1) {
+        previousCheckedAt.set(h.tagId, h.createdAt);
       }
       historyByTag.get(h.tagId)!.push(h.rank);
     }
@@ -813,6 +852,7 @@ export class ScraperService implements OnApplicationBootstrap {
       return {
         tag: pt.tag.name,
         checkedAt: checkedAt.get(pt.tagId),
+        previousCheckedAt: previousCheckedAt.get(pt.tagId),
         currentRank: pt.currentRank,
         bestRank,
         previousRank,
