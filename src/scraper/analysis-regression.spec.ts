@@ -28,7 +28,8 @@ describe('Analysis outcomes and recovery', () => {
   it('matches both measurement times to the same tag even for two scans on the same UTC day', async () => {
     const current = new Date('2026-12-01T22:00:00Z');
     const previous = new Date('2026-12-01T20:00:00Z');
-    prisma.tagPositionHistory.findMany.mockResolvedValue([
+    const db = prisma as { tagPositionHistory: { findMany: jest.Mock } };
+    db.tagPositionHistory.findMany.mockResolvedValue([
       { tagId: 't1', rank: 4, createdAt: current },
       { tagId: 't2', rank: 5, createdAt: current },
       { tagId: 't1', rank: 1, createdAt: previous },
@@ -36,7 +37,11 @@ describe('Analysis outcomes and recovery', () => {
     ]);
     const result = await service.getSingleProjectAnalytics('p1', 'u1');
     expect(result.tagsMatrix[0]).toMatchObject({
-      currentRank: 4, previousRank: 1, rankDelta: -3, checkedAt: current, previousCheckedAt: previous,
+      currentRank: 4,
+      previousRank: 1,
+      rankDelta: -3,
+      checkedAt: current,
+      previousCheckedAt: previous,
     });
   });
 
