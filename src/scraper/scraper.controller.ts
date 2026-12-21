@@ -17,6 +17,7 @@ import {
   AnalyzeProjectDto,
   SelectedTagsDto,
   ImportCaseDto,
+  ProjectLabelDto,
   QuoteIdDto,
   ConfirmImportDto,
   ToggleAllTagsChartDto,
@@ -65,7 +66,12 @@ export class ScraperController {
   @Throttle({ default: { limit: 8, ttl: 60000 } })
   @Post('import-preview')
   startPreview(@CurrentUser('id') owner: string, @Body() dto: ImportCaseDto) {
-    return this.scraperService.quotes.start(owner, dto.url, dto.tags);
+    return this.scraperService.quotes.start(
+      owner,
+      dto.url,
+      dto.tags,
+      dto.isCompetitor,
+    );
   }
 
   @UseGuards(JwtAuthGuard)
@@ -81,6 +87,16 @@ export class ScraperController {
     @Body() dto: ConfirmImportDto,
   ) {
     return this.scraperService.quotes.confirm(userId, dto.id, dto.cost);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Patch('projects/:id/label')
+  setProjectLabel(
+    @Param('id') id: string,
+    @CurrentUser('id') owner: string,
+    @Body() dto: ProjectLabelDto,
+  ) {
+    return this.scraperService.setProjectLabel(id, owner, dto.isCompetitor);
   }
 
   /**

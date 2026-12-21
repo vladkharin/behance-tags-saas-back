@@ -94,7 +94,8 @@ model User {
 
 model Project {
   id                   String               @id @default(uuid())
-  behanceId            String               @unique // ID кейса из урла Behance
+  behanceId            String               @unique
+  isCompetitor         Boolean              @default(false) // Private label, never a proof of authorship
   title                String
   url                  String
   views                Int                  @default(0)
@@ -112,6 +113,7 @@ model Project {
   analysisStatus       AnalysisStatus       @default(IDLE)
   tagPositionHistories TagPositionHistory[]
 
+  @@unique([userId, behanceId])
   @@index([userId])
   @@index([isScheduled, lastAnalyzedAt])
 }

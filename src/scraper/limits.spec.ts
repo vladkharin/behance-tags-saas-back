@@ -17,6 +17,7 @@ describe('Project Limits & Plan Constraints', () => {
         count: jest.fn(),
         create: jest.fn(),
         update: jest.fn(),
+        updateMany: jest.fn(),
       },
       user: {
         findUnique: jest.fn(),
@@ -123,7 +124,7 @@ describe('Project Limits & Plan Constraints', () => {
       expect(queue.add).not.toHaveBeenCalled();
     });
 
-    it('throws BadRequestException if project is already owned by another user', async () => {
+    it('fails closed if a scoped lookup returns a foreign record', async () => {
       prisma.user.findUnique.mockResolvedValue({ id: 'my-user', plan: Plan.FREE });
       prisma.project.findUnique.mockResolvedValue({
         id: 'proj-existing',
@@ -136,7 +137,16 @@ describe('Project Limits & Plan Constraints', () => {
           'https://www.behance.net/gallery/12345/Stolen-Project',
           'my-user',
         ),
-      ).rejects.toThrow(/уже импортирован другим пользователем/);
+      ).rejects.toThrow(/Проект не найден/);
+      expect(prisma.project.findUnique).toHaveBeenCalledWith({where:{userId_behanceId:{userId:'my-user',behanceId:'12345'}}});
+      expect(queue.add).not.toHaveBeenCalled();
+    });
+
+    it('can only change the label in the signed-in account', async () => {
+      prisma.project.updateMany.mockResolvedValueOnce({count:0}).mockResolvedValueOnce({count:1});
+      await expect(service.setProjectLabel('p','other',true)).rejects.toThrow(/Проект не найден/);
+      await expect(service.setProjectLabel('p','owner',true)).resolves.toEqual({id:'p',isCompetitor:true});
+      expect(prisma.project.updateMany).toHaveBeenLastCalledWith({where:{id:'p',userId:'owner'},data:{isCompetitor:true}});
     });
   });
 });

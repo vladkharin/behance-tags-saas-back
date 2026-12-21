@@ -756,8 +756,8 @@ export class ScraperService implements OnApplicationBootstrap {
       const user = await tx.user.findUnique({ where: { id: userId } });
       if (!user) throw new NotFoundException('Пользователь не найден');
       if (customTags.length && user.plan === Plan.FREE) throw new BadRequestException('Кастомные теги доступны на платных тарифах');
-      const existing = await tx.project.findUnique({ where: { behanceId } });
-      if (existing && existing.userId !== userId) throw new BadRequestException('Этот кейс уже импортирован другим пользователем');
+      const existing = await tx.project.findUnique({ where: { userId_behanceId: { userId, behanceId } } });
+      if (existing && existing.userId !== userId) throw new NotFoundException('Проект не найден');
       if (existing && [AnalysisStatus.PENDING, AnalysisStatus.PROCESSING].includes(existing.analysisStatus as any)) return { project: existing, enqueue: false };
       if (!existing) {
         const count = await tx.project.count({ where: { userId } });
@@ -771,10 +771,9 @@ export class ScraperService implements OnApplicationBootstrap {
       if (!existing) await tx.productEvent.createMany({ data: [{ name: 'PROJECT_ADDED', userId, entityId: project.id, dedupeKey: `project:${project.id}` }], skipDuplicates: true });
       return { project, enqueue: true };
     }).catch((error: unknown) => {
-      // Different owners lock different User rows. The unique Behance ID still
-      // wins a concurrent import; report a conflict without changing its owner.
+      // Never resolve a failed insert by looking up another account.
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
-        throw new ConflictException('Этот кейс уже импортирован. Обновите список проектов.');
+        throw new ConflictException('Не удалось сохранить проект. Обновите список проектов и повторите расчёт.');
       }
       throw error;
     });
@@ -1155,6 +1154,15 @@ export class ScraperService implements OnApplicationBootstrap {
     });
   }
 
+  async setProjectLabel(id: string, userId: string, isCompetitor: boolean) {
+    const changed = await this.prisma.project.updateMany({
+      where: { id, userId },
+      data: { isCompetitor },
+    });
+    if (!changed.count) throw new NotFoundException('Проект не найден');
+    return { id, isCompetitor };
+  }
+
   async toggleSchedule(projectId: string, userId: string, state: boolean) {
     if (projectId === DEMO_PROJECT_ID || projectId === 'demo') {
       return DEMO_SHOWCASE_PROJECT;
@@ -1357,6 +1365,7 @@ export class ScraperService implements OnApplicationBootstrap {
       return {
         id: p.id,
         behanceId: p.behanceId,
+        isCompetitor: p.isCompetitor,
         title: p.title,
         url: p.url,
         views: p.views,

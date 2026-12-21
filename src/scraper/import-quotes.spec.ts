@@ -55,65 +55,94 @@ function fixture() {
 }
 describe('Exact import authorization', () => {
   afterEach(() => jest.useRealTimers());
-  const conflict = {
-    status: 409,
-    response: {
-      statusCode: 409,
-      code: 'PROJECT_IN_ANOTHER_ACCOUNT',
-      message:
-        'Этот кейс уже добавлен в другой аккаунт BeRanked. Проверки не списаны.',
-    },
-  };
-  it('rejects a different owner before queueing work without exposing their details', async () => {
+  it('scopes every gallery lookup to the authenticated account, including confirmation', async () => {
+    const { quotes, start, db } = fixture();
+    const id = await start();
+    await quotes.confirm(owner, id, 3);
+    expect(db.project.findUnique).toHaveBeenCalledTimes(3);
+    for (const [query] of db.project.findUnique.mock.calls) {
+      expect(query.where).toEqual({
+        userId_behanceId: { userId: owner, behanceId: '123' },
+      });
+    }
+    expect(db.project.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        userId: owner,
+        isCompetitor: false,
+        isScheduled: true,
+      }),
+    });
+  });
+  it('previews and persists a new competitor without starting automatic scans', async () => {
+    const { quotes, db } = fixture();
+    const { id } = await quotes.start('second', url, [], true);
+    await quotes.prepare('second', id, async () => ({
+      name: 'case',
+      tags: [{ title: 'Logo' }],
+    }));
+    await expect(quotes.status('second', id)).resolves.toMatchObject({
+      existing: false,
+      isCompetitor: true,
+      scheduled: false,
+      cost: 1,
+      owner: 'second',
+    });
+    await quotes.confirm('second', id, 1);
+    expect(db.project.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        userId: 'second',
+        behanceId: '123',
+        isCompetitor: true,
+        isScheduled: false,
+      }),
+    });
+  });
+  it('keeps label and schedule on reimport and expires a quote if the label changed', async () => {
+    const { quotes, start, db } = fixture();
+    const project = {
+      userId: owner,
+      id: 'old',
+      updatedAt: new Date(),
+      isCompetitor: true,
+      isScheduled: true,
+      tags: [],
+    };
+    db.project.findUnique.mockResolvedValue(project);
+    const id = await start();
+    await expect(quotes.status(owner, id)).resolves.toMatchObject({
+      existing: true,
+      isCompetitor: true,
+      scheduled: true,
+    });
+    db.project.findUnique.mockResolvedValue({
+      ...project,
+      isCompetitor: false,
+    });
+    await expect(quotes.confirm(owner, id, 3)).rejects.toThrow(/устарел/);
+    expect(db.project.create).not.toHaveBeenCalled();
+  });
+  it('does not expose a foreign record even if a repository returns one', async () => {
     const { quotes, db, add } = fixture();
     db.project.findUnique.mockResolvedValue({
       userId: 'private',
       title: 'secret',
     });
-    await expect(quotes.start(owner, url)).rejects.toMatchObject(conflict);
+    await expect(quotes.start(owner, url)).rejects.toThrow(/устарел/);
     expect(add).not.toHaveBeenCalled();
-    expect(db.$transaction).not.toHaveBeenCalled();
   });
-  it('preserves an ownership conflict during metadata loading and rejects confirmation', async () => {
-    const { quotes, db, add } = fixture();
-    const { id } = await quotes.start(owner, url);
-    db.project.findUnique.mockResolvedValue({ userId: 'private' });
-    await quotes.prepare(owner, id, () =>
-      Promise.resolve({ name: 'test', tags: [] }),
-    );
-    await expect(quotes.status(owner, id)).rejects.toMatchObject(conflict);
-    await expect(quotes.confirm(owner, id, 1)).rejects.toThrow();
-    expect(add).toHaveBeenCalledTimes(1);
-    expect(db.project.create).not.toHaveBeenCalled();
-  });
-  it('rejects a new owner at confirmation without a paid job', async () => {
+  it('does not retry a concurrent insert against a different account', async () => {
     const { quotes, start, db, add } = fixture();
     const id = await start();
-    db.project.findUnique.mockResolvedValue({ userId: 'private' });
-    await expect(quotes.confirm(owner, id, 3)).rejects.toMatchObject(conflict);
-    expect(db.project.create).not.toHaveBeenCalled();
+    db.project.create.mockRejectedValueOnce(
+      new Prisma.PrismaClientKnownRequestError('Duplicate', {
+        code: 'P2002',
+        clientVersion: 'test',
+      }),
+    );
+    await expect(quotes.confirm(owner, id, 3)).rejects.toThrow(/устарел/);
+    expect(db.project.findUnique).toHaveBeenCalledTimes(3);
     expect(add).toHaveBeenCalledTimes(1);
   });
-  it.each(['private', owner])(
-    'checks the actual owner after a concurrent insert by %s',
-    async (userId) => {
-      const { quotes, start, db, add } = fixture();
-      const id = await start();
-      db.project.create.mockRejectedValueOnce(
-        new Prisma.PrismaClientKnownRequestError('Duplicate', {
-          code: 'P2002',
-          clientVersion: 'test',
-        }),
-      );
-      db.project.findUnique
-        .mockResolvedValueOnce(null)
-        .mockResolvedValueOnce({ userId });
-      const result = quotes.confirm(owner, id, 3);
-      if (userId === owner) await expect(result).rejects.toThrow(/устарел/);
-      else await expect(result).rejects.toMatchObject(conflict);
-      expect(add).toHaveBeenCalledTimes(1);
-    },
-  );
   it('does not accept an unconfirmed URL or a fractional cost', async () => {
     expect(
       await validate(Object.assign(new ConfirmImportDto(), { url })),
