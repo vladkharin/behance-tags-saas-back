@@ -161,6 +161,103 @@ describe('Analysis outcomes and recovery', () => {
     tags: [...project().tags, {tag:{name:'identity'},tagId:'t2',currentRank:2}],
   });
 
+  it('only accepts one concurrent partial scan for the same project revision', async () => {
+    const row = selectedProject();
+    const db = prisma as {
+      project: { findFirst: jest.Mock; updateMany: jest.Mock };
+    };
+    const jobs = queue as { add: jest.Mock };
+    db.project.findFirst.mockResolvedValue(row);
+    let status: AnalysisStatus = AnalysisStatus.IDLE;
+    db.project.updateMany.mockImplementation(
+      ({
+        where,
+        data,
+      }: {
+        where: { updatedAt: Date; analysisStatus: { in: AnalysisStatus[] } };
+        data: { analysisStatus: AnalysisStatus };
+      }) => {
+        if (
+          !where.analysisStatus.in.includes(status) ||
+          where.updatedAt !== row.updatedAt
+        )
+          return { count: 0 };
+        status = data.analysisStatus;
+        return { count: 1 };
+      },
+    );
+    const run = () =>
+      service.queueProjectAnalysis(
+        'p1',
+        'u1',
+        undefined,
+        undefined,
+        undefined,
+        { selected: ['design'], revision: row.updatedAt.toISOString() },
+      );
+    const results = await Promise.allSettled([run(), run()]);
+    expect(results.map((r) => r.status).sort()).toEqual([
+      'fulfilled',
+      'rejected',
+    ]);
+    expect(jobs.add).toHaveBeenCalledTimes(1);
+  });
+
+  it('commits only one result when two projects compete for one remaining check', async () => {
+    jest.useFakeTimers();
+    mockBrowser(false);
+    const db = prisma as {
+      project: { findUnique: jest.Mock; update: jest.Mock };
+      user: { updateMany: jest.Mock };
+      tagPositionHistory: { create: jest.Mock };
+    };
+    let balance = 1;
+    db.project.findUnique.mockImplementation(
+      ({ where }: { where: { id: string } }) => ({
+        ...project(),
+        id: where.id,
+        user: { plan: 'PRO_STREAM', tagBalance: balance },
+      }),
+    );
+    db.user.updateMany.mockImplementation(
+      ({
+        where,
+        data,
+      }: {
+        where: { id: string; tagBalance: { gte: number } };
+        data: { tagBalance: { decrement: number } };
+      }) => {
+        if (where.id !== 'u1' || balance < where.tagBalance.gte)
+          return { count: 0 };
+        balance -= data.tagBalance.decrement;
+        return { count: 1 };
+      },
+    );
+    const both = Promise.all(
+      ['p1', 'p2'].map((id) =>
+        service.analyzeProjectPositions(
+          id,
+          undefined,
+          Date.UTC(2026, 11, 20),
+          true,
+        ),
+      ),
+    );
+    await jest.runAllTimersAsync();
+    await both;
+    expect(db.user.updateMany).toHaveBeenCalledTimes(2);
+    expect(balance).toEqual(0);
+    expect(db.tagPositionHistory.create).toHaveBeenCalledTimes(1);
+    expect(db.project.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: {
+          analysisStatus: AnalysisStatus.FAILED,
+          analysisError: 'Недостаточно проверок',
+        },
+      }),
+    );
+  });
+
   it('only queues existing unique tags at the revision and cost the owner confirmed', async () => {
     const row = selectedProject();
     prisma.project.findFirst.mockResolvedValue(row);
