@@ -18,6 +18,7 @@ type Pending = {
 };
 type Preview = {
   state: 'ready';
+  canSelect: boolean;
   title: string;
   phrases: string[];
   cost: number;
@@ -37,6 +38,7 @@ type Stored =
   | { state: 'accountConflict' };
 export type ConfirmedImport = {
   owner: string;
+  skippedNative?: string[];
   native: string[];
   tracked: string[];
   phrases: string[];
@@ -91,6 +93,7 @@ async function context(db: Db, owner: string, input: Omit<Pending, 'state'>) {
     project?.tags.filter((t) => !t.isActive).map((t) => t.tag.name) ?? [],
   );
   return {
+    canSelect: !project || (!project.lastAnalyzedAt && !project.tags.length),
     balance: user.tagBalance,
     scheduled: project?.isScheduled ?? !input.isCompetitor,
     isCompetitor: project?.isCompetitor ?? input.isCompetitor === true,
@@ -186,6 +189,7 @@ export class ImportQuotes {
       result = {
         ...input,
         state: 'ready',
+        canSelect: ctx.canSelect,
         title: metadata.name,
         native,
         phrases,
@@ -223,6 +227,7 @@ export class ImportQuotes {
       scheduled: data.scheduled,
       isCompetitor: data.isCompetitor === true,
       existing: data.projectId !== null,
+      canSelect: data.canSelect === true,
       title,
       behanceId,
       url,
@@ -232,15 +237,34 @@ export class ImportQuotes {
       expiresAt,
     };
   }
-  async confirm(owner: string, id: string, amount: number) {
+  async confirm(
+    owner: string,
+    id: string,
+    amount: number,
+    selected?: string[],
+  ) {
     const quote = await this.read(owner, id);
+    if (quote.state !== 'ready' || quote.cost !== quote.phrases.length)
+      expired();
+    // Only the canonical phrases of this account's unspent quote may be billed.
     if (
-      quote.state !== 'ready' ||
-      quote.cost !== amount ||
-      !amount ||
-      amount !== quote.phrases.length
+      selected !== undefined &&
+      (!quote.canSelect || !Array.isArray(selected))
     )
       expired();
+    const requested = new Set(selected ?? quote.phrases);
+    const phrases = quote.phrases.filter((t) => requested.has(t));
+    const cost = phrases.length;
+    if (
+      !cost ||
+      cost !== amount ||
+      cost !== requested.size ||
+      (selected !== undefined && cost !== selected.length)
+    )
+      expired();
+    const skippedNative = quote.canSelect
+      ? quote.native.filter((t) => !requested.has(t))
+      : [];
     const redis = await this.queue.client;
     if ((await redis.del(key(owner, id))) !== 1) expired();
     const project = await this.db
@@ -249,6 +273,7 @@ export class ImportQuotes {
         const ctx = await context(tx, owner, quote);
         if (
           quote.expiresAt <= Date.now() ||
+          (selected !== undefined && !ctx.canSelect) ||
           ctx.projectId !== quote.projectId ||
           ctx.isCompetitor !== (quote.isCompetitor === true) ||
           ctx.scheduled !== quote.scheduled ||
@@ -257,7 +282,7 @@ export class ImportQuotes {
           !sameTags(combine(ctx, quote.native, quote.custom), quote.phrases)
         )
           expired();
-        if (ctx.balance < amount)
+        if (ctx.balance < cost)
           throw new BadRequestException(
             'Недостаточно проверок. Сократите список или пополните баланс.',
           );
@@ -316,11 +341,12 @@ export class ImportQuotes {
       });
     const confirmed: ConfirmedImport = {
       owner,
-      cost: amount,
+      cost,
+      ...(skippedNative.length ? { skippedNative } : {}),
       tracked: quote.tracked,
-      phrases: quote.phrases,
+      phrases,
       native: quote.native,
-      custom: quote.custom,
+      custom: quote.custom.filter((t) => requested.has(t)),
     };
     try {
       await this.queue.add(

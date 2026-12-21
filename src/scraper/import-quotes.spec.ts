@@ -160,6 +160,51 @@ describe('Exact import authorization', () => {
       ),
     ).toHaveLength(1);
   });
+  it('checks a subset against the unspent quote and charges only the canonical selection', async () => {
+    const { quotes, start, db, add, user } = fixture();
+    const id = await start();
+    expect(await quotes.status(owner, id)).toMatchObject({
+      canSelect: true,
+      cost: 3,
+    });
+    user.tagBalance = 1;
+    await expect(quotes.confirm(owner, id, 1, [])).rejects.toThrow();
+    await expect(
+      quotes.confirm(owner, id, 1, ['coffee', 'brand']),
+    ).rejects.toThrow();
+    await expect(
+      quotes.confirm(owner, id, 2, ['brand', 'brand']),
+    ).rejects.toThrow();
+    await expect(
+      quotes.confirm(owner, id, 1, ['brand', 'unknown']),
+    ).rejects.toThrow();
+    await expect(quotes.confirm(owner, id, 1, ['unknown'])).rejects.toThrow();
+    expect(db.project.create).not.toHaveBeenCalled();
+    await quotes.confirm(owner, id, 1, ['ui design']);
+    expect((add.mock.calls as unknown[][])[1][1]).toMatchObject({
+      confirmed: {
+        cost: 1,
+        phrases: ['ui design'],
+        native: ['brand', 'ui design'],
+        skippedNative: ['brand'],
+        custom: [],
+      },
+    });
+    await expect(quotes.confirm(owner, id, 1, ['brand'])).rejects.toThrow();
+  });
+  it('never applies a first-import selection to an existing monitored list', async () => {
+    const { quotes, start, db } = fixture();
+    db.project.findUnique.mockResolvedValue({
+      id: 'old',
+      userId: owner,
+      updatedAt: new Date(),
+      tags: [{ isActive: true, tag: { name: 'brand' } }],
+    });
+    const id = await start();
+    expect(await quotes.status(owner, id)).toMatchObject({ canSelect: false });
+    await expect(quotes.confirm(owner, id, 1, ['brand'])).rejects.toThrow();
+    expect(db.project.updateMany).not.toHaveBeenCalled();
+  });
   it('only enqueues one paid job for the exact amount, owner and normalized list', async () => {
     const { quotes, start, db, add } = fixture();
     const id = await start();

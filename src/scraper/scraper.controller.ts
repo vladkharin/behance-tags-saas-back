@@ -87,7 +87,12 @@ export class ScraperController {
     @CurrentUser('id') userId: string,
     @Body() dto: ConfirmImportDto,
   ) {
-    return this.scraperService.quotes.confirm(userId, dto.id, dto.cost);
+    return this.scraperService.quotes.confirm(
+      userId,
+      dto.id,
+      dto.cost,
+      dto.selected,
+    );
   }
 
   @UseGuards(JwtAuthGuard)

@@ -648,10 +648,24 @@ export class ScraperService implements OnApplicationBootstrap {
             if (charged.count !== 1) throw new BadRequestException('Недостаточно проверок');
             if (nativeSelection) await replaceNativeSelection(tx, projectId, combinedTags);
             await tx.productEvent.createMany({ data: [{ name: 'SCAN_COMPLETED', userId: project.userId, entityId: projectId, source: initiatedByUser ? 'user' : 'scheduled', dedupeKey: `scan:${projectId}:${queuedAt}` }], skipDuplicates: true });
+            // Remember unchecked public tags without recording a measurement.
+            // A later import excludes them until they are explicitly restored.
+            const skipped = confirmed?.skippedNative ?? [];
             const ids = await resolveTagIds(
               tx,
-              partial ? [] : results.map((r) => r.name),
+              partial ? [] : [...results.map((r) => r.name), ...skipped],
             );
+            if (skipped.length) {
+              await tx.projectTag.createMany({
+                data: skipped.map((name) => ({
+                  projectId,
+                  tagId: ids.get(name)!,
+                  isActive: false,
+                  onChart: false,
+                })),
+                skipDuplicates: true,
+              });
+            }
             for (const result of results) {
               if (partial) {
                 const tagId = project.tags.find(t => t.tag.name === result.name)!.tagId;
