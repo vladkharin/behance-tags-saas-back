@@ -1,3 +1,4 @@
+import { Throttle } from '@nestjs/throttler';
 import {
   Controller,
   Post,
@@ -16,6 +17,8 @@ import {
   AnalyzeProjectDto,
   SelectedTagsDto,
   ImportCaseDto,
+  QuoteIdDto,
+  ConfirmImportDto,
   ToggleAllTagsChartDto,
   ToggleScheduleDto,
   ToggleTagChartDto,
@@ -59,12 +62,25 @@ export class ScraperController {
    * 4. Импорт нового кейса
    */
   @UseGuards(JwtAuthGuard)
+  @Throttle({ default: { limit: 8, ttl: 60000 } })
+  @Post('import-preview')
+  startPreview(@CurrentUser('id') owner: string, @Body() dto: ImportCaseDto) {
+    return this.scraperService.quotes.start(owner, dto.url, dto.tags);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Post('import-preview/status')
+  previewStatus(@CurrentUser('id') owner: string, @Body() dto: QuoteIdDto) {
+    return this.scraperService.quotes.status(owner, dto.id);
+  }
+
+  @UseGuards(JwtAuthGuard)
   @Post('import-case')
   async importCase(
     @CurrentUser('id') userId: string,
-    @Body() dto: ImportCaseDto,
+    @Body() dto: ConfirmImportDto,
   ) {
-    return this.scraperService.queueImportCase(dto.url, userId, dto.tags);
+    return this.scraperService.quotes.confirm(userId, dto.id, dto.cost);
   }
 
   /**

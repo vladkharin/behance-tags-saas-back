@@ -1,3 +1,4 @@
+import type { ConfirmedImport } from './import-quotes';
 import type { PartialScan } from './scan-policy';
 import { Processor, WorkerHost } from '@nestjs/bullmq';
 import { Job } from 'bullmq';
@@ -25,7 +26,11 @@ export interface AnalyzeProjectJobData {
   partial?: PartialScan;
 }
 
-export type ScraperJobData = ImportProjectJobData | AnalyzeProjectJobData;
+export type ScraperJobData =
+  | ImportProjectJobData
+  | AnalyzeProjectJobData
+  | { owner: string; id: string }
+  | { projectId: string; confirmed: ConfirmedImport };
 
 @Processor('scraper-queue')
 export class ScraperProcessor extends WorkerHost {
@@ -39,6 +44,32 @@ export class ScraperProcessor extends WorkerHost {
     this.logger.log(`[Queue] Запуск задачи #${job.id} [${job.name}]`);
 
     switch (job.name) {
+      case 'preview-import': {
+        const { owner, id } = job.data as { owner: string; id: string };
+        return this.scraperService.prepareImport(owner, id);
+      }
+      case 'confirmed-import': {
+        const { projectId, confirmed } = job.data as {
+          projectId: string;
+          confirmed: ConfirmedImport;
+        };
+        if (
+          !confirmed?.owner ||
+          !confirmed.phrases?.length ||
+          !Number.isSafeInteger(job.timestamp) ||
+          job.timestamp <= 0
+        )
+          throw new Error('Invalid confirmation');
+        return this.scraperService.analyzeProjectPositions(
+          projectId,
+          undefined,
+          job.timestamp,
+          true,
+          undefined,
+          undefined,
+          confirmed,
+        );
+      }
       case 'import-project': {
         const data = job.data as ImportProjectJobData;
         const { projectId, url, userId, tags } = data;
