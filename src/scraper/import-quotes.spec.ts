@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import { ImportQuotes } from './import-quotes';
 import { validate } from 'class-validator';
 import { ConfirmImportDto } from './dto/scraper.dto';
@@ -54,6 +55,65 @@ function fixture() {
 }
 describe('Exact import authorization', () => {
   afterEach(() => jest.useRealTimers());
+  const conflict = {
+    status: 409,
+    response: {
+      statusCode: 409,
+      code: 'PROJECT_IN_ANOTHER_ACCOUNT',
+      message:
+        'Этот кейс уже добавлен в другой аккаунт BeRanked. Проверки не списаны.',
+    },
+  };
+  it('rejects a different owner before queueing work without exposing their details', async () => {
+    const { quotes, db, add } = fixture();
+    db.project.findUnique.mockResolvedValue({
+      userId: 'private',
+      title: 'secret',
+    });
+    await expect(quotes.start(owner, url)).rejects.toMatchObject(conflict);
+    expect(add).not.toHaveBeenCalled();
+    expect(db.$transaction).not.toHaveBeenCalled();
+  });
+  it('preserves an ownership conflict during metadata loading and rejects confirmation', async () => {
+    const { quotes, db, add } = fixture();
+    const { id } = await quotes.start(owner, url);
+    db.project.findUnique.mockResolvedValue({ userId: 'private' });
+    await quotes.prepare(owner, id, () =>
+      Promise.resolve({ name: 'test', tags: [] }),
+    );
+    await expect(quotes.status(owner, id)).rejects.toMatchObject(conflict);
+    await expect(quotes.confirm(owner, id, 1)).rejects.toThrow();
+    expect(add).toHaveBeenCalledTimes(1);
+    expect(db.project.create).not.toHaveBeenCalled();
+  });
+  it('rejects a new owner at confirmation without a paid job', async () => {
+    const { quotes, start, db, add } = fixture();
+    const id = await start();
+    db.project.findUnique.mockResolvedValue({ userId: 'private' });
+    await expect(quotes.confirm(owner, id, 3)).rejects.toMatchObject(conflict);
+    expect(db.project.create).not.toHaveBeenCalled();
+    expect(add).toHaveBeenCalledTimes(1);
+  });
+  it.each(['private', owner])(
+    'checks the actual owner after a concurrent insert by %s',
+    async (userId) => {
+      const { quotes, start, db, add } = fixture();
+      const id = await start();
+      db.project.create.mockRejectedValueOnce(
+        new Prisma.PrismaClientKnownRequestError('Duplicate', {
+          code: 'P2002',
+          clientVersion: 'test',
+        }),
+      );
+      db.project.findUnique
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({ userId });
+      const result = quotes.confirm(owner, id, 3);
+      if (userId === owner) await expect(result).rejects.toThrow(/устарел/);
+      else await expect(result).rejects.toMatchObject(conflict);
+      expect(add).toHaveBeenCalledTimes(1);
+    },
+  );
   it('does not accept an unconfirmed URL or a fractional cost', async () => {
     expect(
       await validate(Object.assign(new ConfirmImportDto(), { url })),
