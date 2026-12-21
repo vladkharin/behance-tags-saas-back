@@ -335,7 +335,7 @@ function selectionWorkflow() {
           get().tags[name] ??= {
             id: `tag-${Object.keys(get().tags).length}`,
             name,
-        };
+          };
         return Promise.resolve({ count: data.length });
       }),
       findMany: jest.fn(({ where }: { where: { name: { in: string[] } } }) =>
