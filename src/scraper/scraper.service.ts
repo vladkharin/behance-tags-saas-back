@@ -129,10 +129,16 @@ function getDemoShowcaseHistory() {
 async function resolveTagIds(tx: Prisma.TransactionClient, names: string[]) {
   const keys = [...new Set(names)].sort();
   if (!keys.length) return new Map<string, string>();
-  await tx.tag.createMany({ data: keys.map(name => ({ name })), skipDuplicates: true });
-  const rows = await tx.tag.findMany({ where: { name: { in: keys } }, select: { name: true, id: true } });
+  await tx.tag.createMany({
+    data: keys.map((name) => ({ name })),
+    skipDuplicates: true,
+  });
+  const rows = await tx.tag.findMany({
+    where: { name: { in: keys } },
+    select: { name: true, id: true },
+  });
   if (rows.length !== keys.length) throw new Error('Tag dictionary incomplete');
-  return new Map(rows.map(row => [row.name, row.id]));
+  return new Map(rows.map((row) => [row.name, row.id]));
 }
 
 @Injectable()
@@ -447,13 +453,14 @@ export class ScraperService implements OnApplicationBootstrap {
             await tx.project.update({ where: { id: projectId, userId }, data: projectData });
           }
           if (!nativeSelection && Array.isArray(data.tags)) {
-            const names = normalizeTags(data.tags.map(t => t.title));
+            const names = normalizeTags(data.tags.map((t) => t.title));
             const ids = await resolveTagIds(tx, names);
             for (const name of names) {
               const tagId = ids.get(name)!;
               await tx.projectTag.upsert({
                 where: { projectId_tagId: { projectId, tagId } },
-                update: {}, create: { projectId, tagId },
+                update: {},
+                create: { projectId, tagId },
               });
             }
           }
@@ -571,6 +578,7 @@ export class ScraperService implements OnApplicationBootstrap {
           instance = await this.initBrowser();
 
           const latestData = await this.fetchProjectStats(instance.page, project.behanceId, undefined, project.url || undefined);
+          const metadataAt = new Date();
           if (confirmed && (!latestData || !sameTags(normalizeTags(latestData.tags.map(tag => tag.title)), confirmed.native))) {
             throw new BadRequestException('Теги Behance изменились. Повторите расчёт. Проверки не списаны.');
           }
@@ -613,6 +621,14 @@ export class ScraperService implements OnApplicationBootstrap {
               where: partial || confirmed ? claim : { id: projectId, OR: [{ lastAnalyzedAt: null }, { lastAnalyzedAt: { lt: new Date(queuedAt) } }] },
               data: { ...(!partial ? { lastAnalyzedAt: new Date() } : {}), analysisStatus: AnalysisStatus.IDLE, analysisError: null,
                 ...(latestData ? { title: latestData.name || project.title,
+                      ...(Array.isArray(latestData.tags)
+                        ? {
+                            publicTags: normalizeTags(
+                              latestData.tags.map((tag) => tag.title),
+                            ),
+                            publicTagsAt: metadataAt,
+                          }
+                        : {}),
                   views: latestData.stats?.views?.all ?? project.views,
                   appreciations: latestData.stats?.appreciations?.all ?? project.appreciations,
                   comments: latestData.stats?.comments?.all ?? project.comments } : {}),
@@ -632,7 +648,10 @@ export class ScraperService implements OnApplicationBootstrap {
             if (charged.count !== 1) throw new BadRequestException('Недостаточно проверок');
             if (nativeSelection) await replaceNativeSelection(tx, projectId, combinedTags);
             await tx.productEvent.createMany({ data: [{ name: 'SCAN_COMPLETED', userId: project.userId, entityId: projectId, source: initiatedByUser ? 'user' : 'scheduled', dedupeKey: `scan:${projectId}:${queuedAt}` }], skipDuplicates: true });
-            const ids = await resolveTagIds(tx, partial ? [] : results.map(r => r.name));
+            const ids = await resolveTagIds(
+              tx,
+              partial ? [] : results.map((r) => r.name),
+            );
             for (const result of results) {
               if (partial) {
                 const tagId = project.tags.find(t => t.tag.name === result.name)!.tagId;
@@ -646,9 +665,21 @@ export class ScraperService implements OnApplicationBootstrap {
               const tagId = ids.get(result.name)!;
               await tx.projectTag.upsert({
                 where: { projectId_tagId: { projectId, tagId } },
-                update: { currentRank: result.rank, isActive: true, ...(nativeSelection ? { onChart: true } : {}) }, create: { projectId, tagId, currentRank: result.rank, ...(nativeSelection ? { onChart: true } : {}) },
+                update: {
+                  currentRank: result.rank,
+                  isActive: true,
+                  ...(nativeSelection ? { onChart: true } : {}),
+                },
+                create: {
+                  projectId,
+                  tagId,
+                  currentRank: result.rank,
+                  ...(nativeSelection ? { onChart: true } : {}),
+                },
               });
-              await tx.tagPositionHistory.create({ data: { projectId, tagId, rank: result.rank } });
+              await tx.tagPositionHistory.create({
+                data: { projectId, tagId, rank: result.rank },
+              });
             }
           });
           success = true;
@@ -764,8 +795,11 @@ export class ScraperService implements OnApplicationBootstrap {
       const user = await tx.user.findUnique({ where: { id: userId } });
       if (!user) throw new NotFoundException('Пользователь не найден');
       if (customTags.length && user.plan === Plan.FREE) throw new BadRequestException('Кастомные теги доступны на платных тарифах');
-      const existing = await tx.project.findUnique({ where: { userId_behanceId: { userId, behanceId } } });
-      if (existing && existing.userId !== userId) throw new NotFoundException('Проект не найден');
+        const existing = await tx.project.findUnique({
+          where: { userId_behanceId: { userId, behanceId } },
+        });
+        if (existing && existing.userId !== userId)
+          throw new NotFoundException('Проект не найден');
       if (existing && [AnalysisStatus.PENDING, AnalysisStatus.PROCESSING].includes(existing.analysisStatus as any)) return { project: existing, enqueue: false };
       if (!existing) {
         const count = await tx.project.count({ where: { userId } });
@@ -779,9 +813,11 @@ export class ScraperService implements OnApplicationBootstrap {
       if (!existing) await tx.productEvent.createMany({ data: [{ name: 'PROJECT_ADDED', userId, entityId: project.id, dedupeKey: `project:${project.id}` }], skipDuplicates: true });
       return { project, enqueue: true };
     }).catch((error: unknown) => {
-      // Never resolve a failed insert by looking up another account.
+        // Never resolve a failed insert by looking up another account.
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
-        throw new ConflictException('Не удалось сохранить проект. Обновите список проектов и повторите расчёт.');
+          throw new ConflictException(
+            'Не удалось сохранить проект. Обновите список проектов и повторите расчёт.',
+          );
       }
       throw error;
     });
@@ -816,6 +852,7 @@ export class ScraperService implements OnApplicationBootstrap {
       where: { id: projectId, userId },
       include: {
         user: true,
+        savedIdeas: { select: { phrase: true }, orderBy: { phrase: 'asc' } },
         tags: { where: { isActive: true }, include: { tag: true }, orderBy: { tag: { name: 'asc' } } },
       },
     });
@@ -1159,6 +1196,51 @@ export class ScraperService implements OnApplicationBootstrap {
     return await this.prisma.projectTag.update({
       where: { projectId_tagId: { projectId, tagId: tag.id } },
       data: { onChart: state },
+    });
+  }
+
+  async updateIdeas(
+    projectId: string,
+    userId: string,
+    action: 'save' | 'remove',
+    phrases: string[],
+  ) {
+    const names = normalizeTags(phrases);
+    if (
+      !names.length ||
+      names.some(
+        (name) => [...name].length > 120 || /[\p{Cc}\p{Cf}]/u.test(name),
+      )
+    ) {
+      throw new BadRequestException('Проверьте список фраз.');
+    }
+    return this.prisma.$transaction(async (tx) => {
+      // The lock bounds concurrent requests without touching project revision or scans.
+      const rows = await tx.$queryRaw<
+        { id: string }[]
+      >`SELECT id FROM "Project" WHERE id = ${projectId} AND "userId" = ${userId} FOR UPDATE`;
+      if (!rows.length) throw new NotFoundException('Проект не найден');
+      if (action === 'remove') {
+        await tx.projectIdea.deleteMany({
+          where: { projectId, phrase: { in: names } },
+        });
+      } else {
+        await tx.projectIdea.createMany({
+          data: names.map((phrase) => ({ projectId, phrase })),
+          skipDuplicates: true,
+        });
+        if ((await tx.projectIdea.count({ where: { projectId } })) > 500) {
+          throw new BadRequestException(
+            'Можно отложить до 500 фраз на проект.',
+          );
+        }
+      }
+      const saved = await tx.projectIdea.findMany({
+        where: { projectId },
+        select: { phrase: true },
+        orderBy: { phrase: 'asc' },
+      });
+      return { projectId, savedIdeas: saved.map((row) => row.phrase) };
     });
   }
 

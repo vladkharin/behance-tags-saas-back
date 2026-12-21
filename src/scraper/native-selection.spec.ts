@@ -329,15 +329,18 @@ function selectionWorkflow() {
       ),
     },
     tag: {
-      createMany: jest.fn(({ data }: { data: {name:string}[] }) => {
+      createMany: jest.fn(({ data }: { data: { name: string }[] }) => {
         writes.push({ operation: 'tag.createMany', transaction });
-        for (const {name} of data) get().tags[name] ??= {
-          id: `tag-${Object.keys(get().tags).length}`, name,
+        for (const { name } of data)
+          get().tags[name] ??= {
+            id: `tag-${Object.keys(get().tags).length}`,
+            name,
         };
-        return Promise.resolve({count:data.length});
+        return Promise.resolve({ count: data.length });
       }),
-      findMany: jest.fn(({where}: {where:{name:{in:string[]}}}) =>
-        Promise.resolve(where.name.in.map(name => get().tags[name]))),
+      findMany: jest.fn(({ where }: { where: { name: { in: string[] } } }) =>
+        Promise.resolve(where.name.in.map((name) => get().tags[name])),
+      ),
     },
     projectTag: {
       updateMany: jest.fn(

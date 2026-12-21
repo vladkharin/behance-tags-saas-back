@@ -9,15 +9,18 @@ describe('Project Limits & Plan Constraints', () => {
   let service: ScraperService;
   let prisma: any;
   let queue: any;
+  const findProject = jest.fn();
+  const updateProjects = jest.fn();
+  const enqueue = jest.fn();
 
   beforeEach(async () => {
     prisma = { productEvent: { createMany: jest.fn() },
       project: {
-        findUnique: jest.fn(),
+        findUnique: findProject.mockReset(),
         count: jest.fn(),
         create: jest.fn(),
         update: jest.fn(),
-        updateMany: jest.fn(),
+        updateMany: updateProjects.mockReset(),
       },
       user: {
         findUnique: jest.fn(),
@@ -28,7 +31,7 @@ describe('Project Limits & Plan Constraints', () => {
     prisma.$transaction = jest.fn(callback => callback(prisma));
 
     queue = {
-      add: jest.fn().mockResolvedValue({ id: 'job-1' }),
+      add: enqueue.mockReset().mockResolvedValue({ id: 'job-1' }),
     };
 
     const module: TestingModule = await Test.createTestingModule({
@@ -126,7 +129,7 @@ describe('Project Limits & Plan Constraints', () => {
 
     it('fails closed if a scoped lookup returns a foreign record', async () => {
       prisma.user.findUnique.mockResolvedValue({ id: 'my-user', plan: Plan.FREE });
-      prisma.project.findUnique.mockResolvedValue({
+      findProject.mockResolvedValue({
         id: 'proj-existing',
         userId: 'other-user',
         behanceId: '12345',
@@ -138,15 +141,26 @@ describe('Project Limits & Plan Constraints', () => {
           'my-user',
         ),
       ).rejects.toThrow(/Проект не найден/);
-      expect(prisma.project.findUnique).toHaveBeenCalledWith({where:{userId_behanceId:{userId:'my-user',behanceId:'12345'}}});
-      expect(queue.add).not.toHaveBeenCalled();
+      expect(findProject).toHaveBeenCalledWith({
+        where: { userId_behanceId: { userId: 'my-user', behanceId: '12345' } },
+      });
+      expect(enqueue).not.toHaveBeenCalled();
     });
 
     it('can only change the label in the signed-in account', async () => {
-      prisma.project.updateMany.mockResolvedValueOnce({count:0}).mockResolvedValueOnce({count:1});
-      await expect(service.setProjectLabel('p','other',true)).rejects.toThrow(/Проект не найден/);
-      await expect(service.setProjectLabel('p','owner',true)).resolves.toEqual({id:'p',isCompetitor:true});
-      expect(prisma.project.updateMany).toHaveBeenLastCalledWith({where:{id:'p',userId:'owner'},data:{isCompetitor:true}});
+      updateProjects
+        .mockResolvedValueOnce({ count: 0 })
+        .mockResolvedValueOnce({ count: 1 });
+      await expect(service.setProjectLabel('p', 'other', true)).rejects.toThrow(
+        /Проект не найден/,
+      );
+      await expect(
+        service.setProjectLabel('p', 'owner', true),
+      ).resolves.toEqual({ id: 'p', isCompetitor: true });
+      expect(updateProjects).toHaveBeenLastCalledWith({
+        where: { id: 'p', userId: 'owner' },
+        data: { isCompetitor: true },
+      });
     });
   });
 });

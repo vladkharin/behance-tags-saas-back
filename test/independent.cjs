@@ -129,6 +129,45 @@ Object.assign(service, {
         (e) => e.status === 404,
       );
   }
+  assert.equal(old.activeProject.publicTagsAt, null);
+  assert.deepEqual(A.publicTags, ['branding', 'coffee logo', 'logo design']);
+  assert.ok(A.publicTagsAt instanceof Date);
+  await assert.rejects(
+    service.updateIdeas(A.id, 'b', 'save', ['other']),
+    (e) => e.status === 404,
+  );
+  await Promise.all(
+    ['Idea 1', 'Idea 2', '#Idea 1'].map((key) =>
+      service.updateIdeas(A.id, 'a', 'save', [key]),
+    ),
+  );
+  const afterSave = await service.getSingleProjectAnalytics(A.id, 'a');
+  assert.deepEqual(afterSave.activeProject.savedIdeas, [
+    { phrase: 'idea 1' },
+    { phrase: 'idea 2' },
+  ]);
+  assert.equal(afterSave.tagBalance, 5);
+  assert.equal(afterSave.tagsMatrix.length, 4);
+  assert.equal(afterSave.activeProject.isScheduled, true);
+  assert.deepEqual(afterSave.activeProject.updatedAt, A.updatedAt);
+  assert.deepEqual(
+    (await service.getSingleProjectAnalytics(B.id, 'b')).activeProject
+      .savedIdeas,
+    [],
+  );
+  await assert.rejects(
+    service.updateIdeas(
+      A.id,
+      'a',
+      'save',
+      Array.from({ length: 500 }, (_, i) => 'more ' + i),
+    ),
+    (e) => e.status === 400,
+  );
+  assert.deepEqual(
+    (await service.updateIdeas(A.id, 'a', 'remove', ['idea 2'])).savedIdeas,
+    ['idea 1'],
+  );
   assert.equal(B.isCompetitor, true);
   assert.equal(B.isScheduled, false);
   await service.toggleSchedule(A.id, 'a', false);
@@ -163,6 +202,7 @@ Object.assign(service, {
     await service.getSingleProjectAnalytics('old-p', 'old'),
     old,
   );
+  assert.equal(await db.projectIdea.count(), 0);
   assert.equal(searches, 11);
   console.log(
     'PASS migration, replay, original data, two concurrent accounts + duplicate, separate billing, schedules, labels, tags, history, deletion and denial across accounts',

@@ -17,6 +17,7 @@ const repairs = [
   '20261216160000_workshop_versions',
   '20261221200000_project_observations',
   '20261221200100_independent_monitoring',
+  '20261221200200_monitoring_ideas',
 ];
 const prisma = new PrismaClient();
 async function apply() {

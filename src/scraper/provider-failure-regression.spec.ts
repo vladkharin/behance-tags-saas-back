@@ -327,8 +327,10 @@ describe('Provider failures through real scanner workflows without live IO', () 
           harness.prisma,
         );
       });
-      harness.prisma.tag.createMany.mockResolvedValue({count:0});
-      harness.prisma.tag.findMany.mockResolvedValue([{ id: 'fixture-native-tag', name: 'ui ux' }]);
+      harness.prisma.tag.createMany.mockResolvedValue({ count: 0 });
+      harness.prisma.tag.findMany.mockResolvedValue([
+        { id: 'fixture-native-tag', name: 'ui ux' },
+      ]);
       harness.prisma.projectTag.upsert.mockImplementation((argument) => {
         const args = argument as { update: Record<string, unknown> };
         Object.assign(inactiveRelation, args.update);
