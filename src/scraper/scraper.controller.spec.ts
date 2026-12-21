@@ -5,10 +5,13 @@ import { ScraperService } from './scraper.service';
 describe('ScraperController', () => {
   let controller: ScraperController;
   let service: any;
+  const confirm = jest.fn();
 
   beforeEach(async () => {
     service = {
-      quotes: {confirm: jest.fn().mockResolvedValue({id:'proj-1'})},
+      quotes: {
+        confirm: confirm.mockReset().mockResolvedValue({ id: 'proj-1' }),
+      },
       toggleSchedule: jest.fn().mockResolvedValue({ id: 'proj-1', isScheduled: true }),
       queueProjectAnalysis: jest.fn().mockResolvedValue({ success: true, message: 'Queued' }),
       getProjectAnalyticsHistory: jest.fn().mockResolvedValue({ history: [] }),
@@ -30,11 +33,13 @@ describe('ScraperController', () => {
 
   it('delegates importCase to ScraperService', async () => {
     const res = await controller.importCase('user-1', {
-      id: 'quote', cost: 5,
+      id: 'quote',
+      cost: 1,
+      selected: ['dashboard'],
     });
 
     expect(res).toHaveProperty('id', 'proj-1');
-    expect(service.quotes.confirm).toHaveBeenCalledWith('user-1','quote',5);
+    expect(confirm).toHaveBeenCalledWith('user-1', 'quote', 1, ['dashboard']);
   });
 
   it('delegates toggleSchedule to ScraperService', async () => {

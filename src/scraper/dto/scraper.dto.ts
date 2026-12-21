@@ -1,6 +1,8 @@
 import { Transform } from 'class-transformer';
 import {
   ArrayMinSize,
+  ArrayUnique,
+  ValidateIf,
   IsIn,
   IsUUID,
   IsInt,
@@ -65,6 +67,14 @@ export class ConfirmImportDto extends QuoteIdDto {
   @IsInt()
   @Min(1)
   cost!: number;
+
+  @ValidateIf((_dto, value: unknown) => value !== undefined)
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(1000)
+  @ArrayUnique()
+  @IsString({ each: true })
+  selected?: string[];
 }
 
 export class ToggleScheduleDto {

@@ -204,6 +204,37 @@ Object.assign(service, {
   );
   assert.equal(await db.projectIdea.count(), 0);
   assert.equal(searches, 11);
+  // First import of a competing gallery with less credit than its native tags.
+  const reduced = await quote('a', true, 'idea');
+  assert.equal(reduced.canSelect, true);
+  assert.equal(reduced.cost, 4);
+  await q.confirm('a', reduced.id, 1, ['coffee logo']);
+  const C = await ready('a');
+  const current = await service.getSingleProjectAnalytics(C.id, 'a');
+  assert.equal(current.tagBalance, 1);
+  assert.equal(current.activeProject.isScheduled, false);
+  assert.deepEqual(
+    current.tagsMatrix.map((t) => t.tag),
+    ['coffee logo'],
+  );
+  assert.equal(current.activeProject.publicTags.length, 3);
+  assert.equal(
+    await db.projectTag.count({ where: { projectId: C.id, isActive: false } }),
+    2,
+  );
+  assert.equal(
+    await db.tagPositionHistory.count({ where: { projectId: C.id } }),
+    1,
+  );
+  const retry = await quote('a', true, 'coffee logo');
+  assert.deepEqual(retry.phrases, ['coffee logo']);
+  assert.equal(retry.cost, 1);
+  assert.equal(retry.canSelect, false);
+  assert.equal(searches, 12);
+  assert.deepEqual(
+    await service.getSingleProjectAnalytics('old-p', 'old'),
+    old,
+  );
   console.log(
     'PASS migration, replay, original data, two concurrent accounts + duplicate, separate billing, schedules, labels, tags, history, deletion and denial across accounts',
   );
