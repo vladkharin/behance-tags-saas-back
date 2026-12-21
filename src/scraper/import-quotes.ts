@@ -29,7 +29,21 @@ type Preview = {
   revision: string | null;
 };
 type Quote = Omit<Pending, 'state'> & Preview;
-type Stored = Pending | Quote | { state: 'failed'; message: string };
+class ProjectAccountConflict extends ConflictException {
+  constructor() {
+    super({
+      statusCode: 409,
+      code: 'PROJECT_IN_ANOTHER_ACCOUNT',
+      message:
+        'Этот кейс уже добавлен в другой аккаунт BeRanked. Проверки не списаны.',
+    });
+  }
+}
+type Stored =
+  | Pending
+  | Quote
+  | { state: 'failed'; message: string }
+  | { state: 'accountConflict' };
 export type ConfirmedImport = {
   owner: string;
   native: string[];
@@ -63,10 +77,7 @@ async function context(db: Db, owner: string, input: Omit<Pending, 'state'>) {
     where: { behanceId: input.behanceId },
     include: { tags: { include: { tag: true } } },
   });
-  if (project && project.userId !== owner)
-    throw new BadRequestException(
-      'Этот кейс уже импортирован другим пользователем',
-    );
+  if (project && project.userId !== owner) throw new ProjectAccountConflict();
   if (
     project?.analysisStatus === AnalysisStatus.PENDING ||
     project?.analysisStatus === AnalysisStatus.PROCESSING
@@ -188,12 +199,15 @@ export class ImportQuotes {
         tracked: ctx.tracked,
         expiresAt: Date.now() + 600000,
       };
-    } catch {
-      result = {
-        state: 'failed',
-        message:
-          'Не удалось получить состав проекта. Проверьте ссылку и повторите расчёт позже.',
-      };
+    } catch (error) {
+      result =
+        error instanceof ProjectAccountConflict
+          ? { state: 'accountConflict' }
+          : {
+              state: 'failed',
+              message:
+                'Не удалось получить состав проекта. Проверьте ссылку и повторите расчёт позже.',
+            };
     }
     // An abandoned or duplicate worker must not extend an already spent quote.
     if ((await this.read(owner, id)).state === 'pending')
@@ -202,6 +216,7 @@ export class ImportQuotes {
   async status(owner: string, id: string) {
     const data = await this.read(owner, id);
     if (data.state === 'pending') return { state: data.state };
+    if (data.state === 'accountConflict') throw new ProjectAccountConflict();
     if (data.state === 'failed') return data;
     const { title, behanceId, url, phrases, cost, balance, expiresAt } = data;
     return {
@@ -283,12 +298,20 @@ export class ImportQuotes {
         });
         return created;
       })
-      .catch((e: unknown) => {
+      .catch(async (e: unknown) => {
         if (
           e instanceof Prisma.PrismaClientKnownRequestError &&
           e.code === 'P2002'
-        )
+        ) {
+          // A concurrent import may have claimed this gallery after the last read.
+          const existing = await this.db.project.findUnique({
+            where: { behanceId: quote.behanceId },
+            select: { userId: true },
+          });
+          if (existing && existing.userId !== owner)
+            throw new ProjectAccountConflict();
           expired();
+        }
         throw e;
       });
     const confirmed: ConfirmedImport = {
