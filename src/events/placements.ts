@@ -201,4 +201,11 @@ export const placements = {
   'site-210': 'Sabancı',
   'site-211': 'İstanbul Bilgi',
   'site-212': 'GOBELINS Paris',
+  'site-213': 'UX Horn',
+  'site-214': 'UX Live',
+  'site-215': 'Nowadesign',
+  'site-216': 'DESIGN WORLD',
+  'site-217': 'PSDuck',
+  'site-218': 'MOCKUP WORLD',
+  'site-219': 'VISUALITY',
 } as const;

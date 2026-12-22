@@ -3,7 +3,21 @@ import { BadRequestException, ValidationPipe } from '@nestjs/common';
 import { RegisterDto } from '../auth/dto/auth.dto';
 import { CtaDto, TagHelperDto, VisitDto } from './events.controller';
 import { ACQUISITION_SOURCES, validSource } from './acquisition';
+import { placements } from './placements';
+
 describe('Acquisition boundary DTOs', () => {
+  it('keeps the Telegram channel names tied to their directory IDs', () => {
+    expect(placements).toMatchObject({
+      'site-213': 'UX Horn',
+      'site-214': 'UX Live',
+      'site-215': 'Nowadesign',
+      'site-216': 'DESIGN WORLD',
+      'site-217': 'PSDuck',
+      'site-218': 'MOCKUP WORLD',
+      'site-219': 'VISUALITY',
+    });
+  });
+
   it('accepts only the exact generator path and strips tags and free text before attribution', async () => {
     const pipe = new ValidationPipe({
       whitelist: true,
@@ -117,9 +131,9 @@ describe('Acquisition boundary DTOs', () => {
       transformOptions: { enableImplicitConversion: true },
     });
     const sites = ACQUISITION_SOURCES.filter((s) => s.startsWith('site-'));
-    expect(new Set(sites).size).toBe(200);
+    expect(new Set(sites).size).toBe(207);
     expect(sites).toEqual(
-      Array.from({ length: 212 }, (_, i) => i + 1)
+      Array.from({ length: 219 }, (_, i) => i + 1)
         .filter((id) => id <= 30 || id >= 43)
         .map((id) => 'site-' + String(id).padStart(3, '0')),
     );
@@ -204,7 +218,8 @@ describe('Acquisition boundary DTOs', () => {
       'site-000',
       'site-031',
       'site-042',
-      'site-213',
+      'site-220',
+      'site-216-extra',
       'site-001-extra',
       'dsgners-slot-extra',
       'beranked-slot-p05-202612',
