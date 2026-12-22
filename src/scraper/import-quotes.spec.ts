@@ -13,11 +13,13 @@ function fixture() {
   const add = jest.fn();
   const queue = {
     add,
-    client: {
-      set: (k: string, v: string) => cache.set(k, v),
-      get: (k: string) => cache.get(k),
-      del: (k: string) => Number(cache.delete(k)),
-    },
+    getBackend: () => ({
+      client: {
+        set: (k: string, v: string) => cache.set(k, v),
+        get: (k: string) => cache.get(k),
+        del: (k: string) => Number(cache.delete(k)),
+      },
+    }),
   };
   const user = { plan: 'PRO_STREAM', tagBalance: 3 };
   const tables = {
