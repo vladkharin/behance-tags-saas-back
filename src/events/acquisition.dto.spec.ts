@@ -116,7 +116,15 @@ describe('Acquisition boundary DTOs', () => {
       forbidNonWhitelisted: false,
       transformOptions: { enableImplicitConversion: true },
     });
+    const sites = ACQUISITION_SOURCES.filter((s) => s.startsWith('site-'));
+    expect(new Set(sites).size).toBe(200);
+    expect(sites).toEqual(
+      Array.from({ length: 212 }, (_, i) => i + 1)
+        .filter((id) => id <= 30 || id >= 43)
+        .map((id) => 'site-' + String(id).padStart(3, '0')),
+    );
     expect(ACQUISITION_SOURCES).toEqual([
+      ...sites,
       'direct',
       'google',
       'yandex',
@@ -193,6 +201,11 @@ describe('Acquisition boundary DTOs', () => {
       'DSGNERS',
       'dsgners-schedule-extra',
       'beranked-schedule-p06-202612',
+      'site-000',
+      'site-031',
+      'site-042',
+      'site-213',
+      'site-001-extra',
       'dsgners-slot-extra',
       'beranked-slot-p05-202612',
       'dsgners-lookbook-extra',

@@ -1,6 +1,8 @@
 import { TAG_HELPER_PATH, tagHelperActionForEvent } from './tag-helper';
 
+import { placements } from './placements';
 export const ACQUISITION_SOURCES = [
+  ...Object.keys(placements),
   'direct',
   'google',
   'yandex',
