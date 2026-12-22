@@ -242,10 +242,13 @@ export class ImportQuotes {
     id: string,
     amount: number,
     selected?: string[],
+    oneTime = false,
   ) {
     const quote = await this.read(owner, id);
     if (quote.state !== 'ready' || quote.cost !== quote.phrases.length)
       expired();
+    // A one-off import must never toggle an existing project's schedule.
+    if (oneTime && (quote.projectId !== null || !quote.scheduled)) expired();
     // Only the canonical phrases of this account's unspent quote may be billed.
     if (
       selected !== undefined &&
@@ -314,7 +317,7 @@ export class ImportQuotes {
             behanceId: quote.behanceId,
             userId: owner,
             isCompetitor: ctx.isCompetitor,
-            isScheduled: ctx.scheduled,
+            isScheduled: ctx.scheduled && !oneTime,
           },
         });
         await tx.productEvent.createMany({

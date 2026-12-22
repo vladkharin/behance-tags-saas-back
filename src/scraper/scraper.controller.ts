@@ -92,6 +92,7 @@ export class ScraperController {
       dto.id,
       dto.cost,
       dto.selected,
+      dto.oneTime,
     );
   }
 

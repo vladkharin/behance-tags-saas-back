@@ -340,6 +340,20 @@ export class BillingController {
         skipDuplicates: true,
       });
       if (!config) return grantWorkshop(tx, payment);
+      // Different orders can settle concurrently. Lock the owner before
+      // reading the remaining time, just as for workshop passes.
+      let planExpiresAt: Date | undefined;
+      if (payment.type === 'PLAN') {
+        const [owner] = await tx.$queryRaw<
+          { plan: Plan; planExpiresAt: Date | null }[]
+        >`SELECT plan, "planExpiresAt" FROM "User" WHERE id = ${payment.userId} FOR NO KEY UPDATE`;
+        if (!owner) throw new BadRequestException('Аккаунт не найден');
+        const expiry =
+          owner.plan === payment.targetName
+            ? (owner.planExpiresAt?.getTime() ?? 0)
+            : 0;
+        planExpiresAt = new Date(Math.max(Date.now(), expiry) + 30 * 86400000);
+      }
       await tx.user.update({
         where: { id: payment.userId },
         data: {
@@ -347,7 +361,7 @@ export class BillingController {
           ...(payment.type === 'PLAN'
             ? {
                 plan: payment.targetName as Plan,
-                planExpiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
+                planExpiresAt,
               }
             : {}),
         },

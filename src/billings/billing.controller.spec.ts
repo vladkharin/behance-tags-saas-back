@@ -36,6 +36,9 @@ describe('Billing ownership and idempotency', () => {
   const basic = 'Basic ' + Buffer.from('login:secret').toString('base64');
   beforeEach(() => {
     prisma = {
+      $queryRaw: jest
+        .fn()
+        .mockResolvedValue([{ plan: 'FREE', planExpiresAt: null }]),
       productEvent: { createMany: jest.fn() },
       user: {
         findUnique: jest.fn().mockResolvedValue({
@@ -81,6 +84,40 @@ describe('Billing ownership and idempotency', () => {
     const config = { get: (key: string) => settings[key] } as ConfigService;
     controller = new BillingController(prisma, robo, lava, config);
   });
+  it.each([
+    ['DAILY_FRESH', '2027-01-03T22:00:00+05:00', '2027-02-02T17:00:00.000Z'],
+    ['DAILY_FRESH', '2026-12-01T10:00:00Z', '2027-01-21T00:00:00.000Z'],
+    ['DAILY_FRESH', '2026-12-22T00:00:00Z', '2027-01-21T00:00:00.000Z'],
+    ['PRO_STREAM', '2027-01-10T00:00:00Z', '2027-01-21T00:00:00.000Z'],
+  ])(
+    'extends only the unused part of the same plan %s %s',
+    async (plan, date, end) => {
+      const clock = jest
+        .spyOn(Date, 'now')
+        .mockReturnValue(Date.parse('2026-12-22T00:00:00Z'));
+      try {
+        const store = prisma as {
+          $queryRaw: jest.Mock;
+          user: { update: jest.Mock };
+        };
+        store.$queryRaw.mockResolvedValue([
+          { plan, planExpiresAt: new Date(date) },
+        ]);
+        expect(await controller.robokassaResult(callback)).toBe('OK23');
+        expect(store.$queryRaw).toHaveBeenCalledWith(expect.anything(), owner);
+        expect(store.user.update).toHaveBeenCalledWith({
+          where: { id: owner },
+          data: {
+            plan: 'DAILY_FRESH',
+            tagBalance: { increment: 1500 },
+            planExpiresAt: new Date(end),
+          },
+        });
+      } finally {
+        clock.mockRestore();
+      }
+    },
+  );
   it('rejects an account switch after confirmation', async () => {
     await expect(
       controller.createPayment(owner, {

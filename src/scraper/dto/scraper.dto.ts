@@ -64,6 +64,10 @@ export class QuoteIdDto {
   id!: string;
 }
 export class ConfirmImportDto extends QuoteIdDto {
+  @ValidateIf((_dto, value: unknown) => value !== undefined)
+  @IsBoolean()
+  oneTime?: boolean;
+
   @IsInt()
   @Min(1)
   cost!: number;
