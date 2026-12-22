@@ -55,6 +55,16 @@ function fixture() {
 }
 describe('Exact import authorization', () => {
   afterEach(() => jest.useRealTimers());
+  it('can turn off repeat charges during a new import', async () => {
+    const { quotes, start, db } = fixture();
+    const id = await start();
+    await quotes.confirm(owner, id, 1, ['brand'], true);
+    expect(db.project.create.mock.calls[0]).toMatchObject([
+      {
+        data: { isScheduled: false },
+      },
+    ]);
+  });
   it('scopes every gallery lookup to the authenticated account, including confirmation', async () => {
     const { quotes, start, db } = fixture();
     const id = await start();

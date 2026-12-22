@@ -39,7 +39,7 @@ describe('ScraperController', () => {
     });
 
     expect(res).toHaveProperty('id', 'proj-1');
-    expect(confirm).toHaveBeenCalledWith('user-1', 'quote', 1, ['dashboard']);
+    expect(confirm).toHaveBeenCalledWith('user-1', 'quote', 1, ['dashboard'], undefined);
   });
 
   it('delegates toggleSchedule to ScraperService', async () => {

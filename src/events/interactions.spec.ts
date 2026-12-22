@@ -285,3 +285,15 @@ describe('Unique-browser CTA interactions', () => {
     ).toEqual([]);
   });
 });
+
+it('only accepts comparison actions from the homepage without user text', () => {
+  for (const id of [
+    'landing_compare',
+    'landing_list_saved',
+    'landing_list_plans',
+  ]) {
+    expect(parseCtaEntity('/#' + id)).toEqual({ path: '/', cta: id });
+    expect(parseCtaEntity('/demo#' + id)).toBeNull();
+    expect(parseCtaEntity('/#' + id + '#private')).toBeNull();
+  }
+});
