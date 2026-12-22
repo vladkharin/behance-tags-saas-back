@@ -13,7 +13,7 @@ import {
 import { PrismaService } from '../prisma/prisma.service';
 import { ConfigService } from '@nestjs/config';
 import { InjectQueue } from '@nestjs/bullmq';
-import { Queue } from 'bullmq';
+import { Queue, type JobType } from 'bullmq';
 import puppeteer from 'puppeteer-extra';
 import type { Page } from 'puppeteer';
 import StealthPlugin from 'puppeteer-extra-plugin-stealth';
@@ -170,7 +170,11 @@ export class ScraperService implements OnApplicationBootstrap {
     await this.expirePlans();
     // Keep jobs which BullMQ can still resume after a restart. Only release
     // database states with no live queue job, so clients can retry them.
-    const jobs = await this.scraperQueue.getJobs(['active', 'waiting', 'delayed', 'paused']);
+    // BullMQ 6 omits the paused list from JobType and from waiting.
+    // The Redis backend still reads it as a separate list.
+    const jobs = await this.scraperQueue.getJobs([
+      'active', 'waiting', 'delayed', 'prioritized', 'paused' as JobType,
+    ]);
     const liveProjectIds = jobs.map(job => job.data.projectId).filter(Boolean);
     await this.prisma.project.updateMany({
       where: {

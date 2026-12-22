@@ -2,7 +2,7 @@ import { MiddlewareConsumer, Module, NestModule, RequestMethod } from '@nestjs/c
 import { BullModule } from '@nestjs/bullmq';
 import { BullBoardModule } from '@bull-board/nestjs';
 import { ExpressAdapter } from '@bull-board/express';
-import { BullMQAdapter } from '@bull-board/api/bullMQAdapter';
+import { QueueBoard } from './queue-board';
 import { ScraperService } from './scraper.service';
 import { ScraperController } from './scraper.controller';
 import { ScraperProcessor } from './scraper.processor';
@@ -37,7 +37,7 @@ import { BasicAuthMiddleware } from '../common/middleware/basic-auth.middleware'
 
     BullBoardModule.forFeature({
       name: 'scraper-queue',
-      adapter: BullMQAdapter,
+      adapter: QueueBoard,
     }),
 
     ConfigModule,

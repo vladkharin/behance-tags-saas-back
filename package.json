@@ -26,7 +26,7 @@
     "@bull-board/api": "^8.1.2",
     "@bull-board/express": "^8.1.2",
     "@bull-board/nestjs": "^8.1.2",
-    "@nestjs/bullmq": "^11.0.4",
+    "@nestjs/bullmq": "^11.0.5",
     "@nestjs/common": "^11.0.1",
     "@nestjs/config": "^4.0.4",
     "@nestjs/core": "^11.0.1",
@@ -41,7 +41,7 @@
     "@types/express-http-proxy": "^1.6.7",
     "axios": "^1.18.0",
     "bcrypt": "^6.0.0",
-    "bullmq": "^5.79.0",
+    "bullmq": "^6.9.0",
     "class-transformer": "^0.5.1",
     "class-validator": "^0.14.1",
     "compression": "^1.8.1",
@@ -56,9 +56,9 @@
     "puppeteer": "^26.0.0",
     "puppeteer-extra": "^3.3.6",
     "puppeteer-extra-plugin-stealth": "^2.11.2",
+    "puppeteer-extra-plugin-user-data-dir": "file:vendor/puppeteer-extra-plugin-user-data-dir",
     "reflect-metadata": "^0.2.2",
-    "rxjs": "^7.8.1",
-    "puppeteer-extra-plugin-user-data-dir": "file:vendor/puppeteer-extra-plugin-user-data-dir"
+    "rxjs": "^7.8.1"
   },
   "devDependencies": {
     "@eslint/eslintrc": "^3.2.0",

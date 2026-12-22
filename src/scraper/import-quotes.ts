@@ -151,7 +151,7 @@ export class ImportQuotes {
     };
     await context(this.db, owner, input);
     const id = randomUUID();
-    const redis = await this.queue.client;
+    const redis = await this.queue.getBackend().client;
     await redis.set(key(owner, id), JSON.stringify(input), { EX: 180 });
     await redis.set(key(owner, id) + ':worker', '1', { EX: 180 });
     await this.queue.add(
@@ -162,7 +162,7 @@ export class ImportQuotes {
     return { id };
   }
   private async read(owner: string, id: string) {
-    const raw = await (await this.queue.client).get(key(owner, id));
+    const raw = await (await this.queue.getBackend().client).get(key(owner, id));
     if (!raw) expired();
     const data = JSON.parse(raw) as Stored;
     if (data.state === 'ready' && data.expiresAt <= Date.now()) expired();
@@ -178,7 +178,7 @@ export class ImportQuotes {
   ) {
     const input = await this.read(owner, id);
     if (input.state !== 'pending') return;
-    const redis = await this.queue.client;
+    const redis = await this.queue.getBackend().client;
     if ((await redis.del(key(owner, id) + ':worker')) !== 1) return;
     let result: Stored;
     try {
@@ -268,7 +268,7 @@ export class ImportQuotes {
     const skippedNative = quote.canSelect
       ? quote.native.filter((t) => !requested.has(t))
       : [];
-    const redis = await this.queue.client;
+    const redis = await this.queue.getBackend().client;
     if ((await redis.del(key(owner, id))) !== 1) expired();
     const project = await this.db
       .$transaction(async (tx) => {

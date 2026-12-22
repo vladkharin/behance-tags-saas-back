@@ -57,6 +57,9 @@ describe('Analysis outcomes and recovery', () => {
   it('releases orphaned tasks but preserves resumable BullMQ jobs', async () => {
     queue.getJobs.mockResolvedValue([{ data: { projectId: 'live' } }]);
     await service.onApplicationBootstrap();
+    expect(queue.getJobs).toHaveBeenCalledWith(
+      expect.arrayContaining(['active', 'waiting', 'paused', 'delayed', 'prioritized']),
+    );
     expect(prisma.project.updateMany).toHaveBeenCalledWith(expect.objectContaining({
       where: { analysisStatus: { in: ['PENDING', 'PROCESSING'] }, id: { notIn: ['live'] } },
       data: expect.objectContaining({ analysisStatus: 'FAILED' }),
