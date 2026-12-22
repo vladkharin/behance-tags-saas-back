@@ -1,3 +1,4 @@
+import { placements } from './placements';
 import { entryStep, summarizeEntries, type Entry } from './entry';
 import {
   summarizeTagGenerator,
@@ -723,6 +724,7 @@ export class EventsService {
         );
         return {
           since,
+          placements,
           entries: summarizeEntries(
             browserEvents,
             eligibleUsers,
