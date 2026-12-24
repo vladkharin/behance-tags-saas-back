@@ -59,6 +59,26 @@ it.each([
   expect(report()).toMatchObject([{ source, projects: 1, scans: 1 }]);
 });
 
+it('counts one accepted homepage link separately from plain registration', () => {
+  const ctx = { entryId, entrySource: 'rank-tg-01' };
+  const landing = step('PAGE_VISIT', '/', ctx);
+  const auth = step('PAGE_VISIT', '/auth', ctx);
+  const register = step('CTA_CLICK', '/#landing_register', ctx);
+  const submit = step('CTA_CLICK', '/#landing_project_submit', ctx);
+  const report = (...events: AcquisitionEvent[]) =>
+    summarizeEntries(
+      [landing, auth, ...events],
+      [],
+      new Set(),
+      new Date(0),
+      now,
+    );
+  expect(report(register)).toMatchObject([{ submitted: 0, auth: 1 }]);
+  expect(report(submit, submit)).toMatchObject([
+    { entries: 1, submitted: 1, auth: 1, registered: 0 },
+  ]);
+});
+
 it('keeps old deduplication but counts a second landing on the same path', async () => {
   const createMany = jest
     .fn<

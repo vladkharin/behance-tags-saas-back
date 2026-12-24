@@ -27,6 +27,7 @@ describe('Public CTA production validation pipeline', () => {
   it('accepts all fixed CTA names and preserves real boolean flags', async () => {
     for (const [cta, path] of [
       ['landing_register', '/'],
+      ['landing_project_submit', '/'],
       ['landing_demo', '/'],
       ['guide_register', '/guides/case'],
       ['guide_demo', '/guides/case'],

@@ -276,6 +276,8 @@ describe('Unique-browser CTA interactions', () => {
     ])
       expect(parseCtaEntity(entity)).toBeNull();
     expect(validCtaPlacement('/', 'landing_register')).toBe(true);
+    expect(validCtaPlacement('/', 'landing_project_submit')).toBe(true);
+    expect(validCtaPlacement('/demo', 'landing_project_submit')).toBe(false);
     expect(validCtaPlacement('/demo', 'demo_register')).toBe(true);
     expect(
       report(
