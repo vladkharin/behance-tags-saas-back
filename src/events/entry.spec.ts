@@ -12,7 +12,11 @@ const entry = { entryId, entrySource: 'dsgners-coffee-tags' };
 const next = { entryId: other, entrySource: 'dsgners-schedule' };
 const now = new Date(500),
   at = new Date(100);
-function step(name: string, entityId: string, ctx = entry) {
+function step(
+  name: string,
+  entityId: string,
+  ctx: { entryId: string; entrySource: string } = entry,
+) {
   return {
     ...entryStep(
       ctx,
@@ -23,8 +27,52 @@ function step(name: string, entityId: string, ctx = entry) {
   };
 }
 
+it.each([
+  'rank-behance',
+  'rank-tg-01',
+  'rank-tg-02',
+  'rank-tg-03',
+  'rank-tg-04',
+  'rank-tg-05',
+])('attributes only successful user scans for %s', (source) => {
+  const landing = step('PAGE_VISIT', '/', { entryId, entrySource: source });
+  const user = {
+    id: 'rank',
+    createdAt: new Date(200),
+    productEvents: [
+      'REGISTERED',
+      'ENTRY_SIGNUP',
+      'PROJECT_ADDED',
+      'SCAN_COMPLETED',
+    ].map((name) => ({
+      name,
+      visitorId,
+      entityId: entryId,
+      createdAt: new Date(250),
+      source: name === 'SCAN_COMPLETED' ? 'scheduled' : source,
+    })),
+  };
+  const report = () =>
+    summarizeEntries([landing], [user], new Set(), new Date(0), now);
+  expect(report()).toMatchObject([{ source, entries: 1, scans: 0 }]);
+  user.productEvents[3].source = 'user';
+  expect(report()).toMatchObject([{ source, projects: 1, scans: 1 }]);
+});
+
 it('keeps old deduplication but counts a second landing on the same path', async () => {
-  const createMany = jest.fn().mockResolvedValue({ count: 1 });
+  const createMany = jest
+    .fn<
+      Promise<{ count: number }>,
+      [
+        {
+          data: (Parameters<typeof entryStep>[1] & {
+            source: string;
+            dedupeKey: string;
+          })[];
+        },
+      ]
+    >()
+    .mockResolvedValue({ count: 1 });
   const productEvent = {
     createMany,
     findFirst: jest.fn().mockResolvedValue(null),
