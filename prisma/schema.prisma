@@ -231,3 +231,14 @@ model WorkshopVersion {
   @@unique([userId, requestId])
   @@index([userId, createdAt, id])
 }
+
+/// Fixed dimensions only. No raw event log, visitor key or account relations.
+model PublicDailyCount {
+  day    DateTime @db.Date
+  path   String   @db.VarChar(128)
+  source String   @db.VarChar(64)
+  metric String   @db.VarChar(72)
+  count  Int      @default(0)
+
+  @@id([day, path, source, metric])
+}

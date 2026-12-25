@@ -1,3 +1,4 @@
+import { PublicCountsController } from './public-counts.controller';
 import { Global, Module } from '@nestjs/common';
 import { PrismaModule } from '../prisma/prisma.module';
 import { AuthModule } from '../auth/auth.module';
@@ -8,7 +9,7 @@ import { EventsController } from './events.controller';
 @Module({
   imports: [PrismaModule, AuthModule],
   providers: [EventsService, AdminGuard],
-  controllers: [EventsController],
+  controllers: [EventsController, PublicCountsController],
   exports: [EventsService],
 })
 export class EventsModule {}
