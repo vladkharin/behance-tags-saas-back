@@ -19,6 +19,17 @@ describe('daily public counters', () => {
   it.each([
     null,
     [],
+    ...[
+      'tag-generator/result',
+      'tag-generator/submit/private',
+      'tag-generator/result/description/leak',
+      'tag-generator/mybrief/description',
+    ].map((metric) => ({
+      path: '/behance-tag-generator',
+      metric,
+      source: '-',
+    })),
+    { path: '/help', metric: 'tag-generator/result/description', source: '-' },
     { visitorId: 'abc' },
     { path: '/auth' },
     { path: '/guides/unpublished' },
@@ -42,6 +53,24 @@ describe('daily public counters', () => {
     ).toThrow(BadRequestException);
   });
   it.each([
+    ...[
+      'started',
+      'submit',
+      'empty',
+      'link',
+      'unmatched',
+      'failed',
+      'result',
+      'quick',
+      'blank',
+      'copy_request',
+      'copy_failed',
+    ].map((step) => [
+      '/behance-tag-generator',
+      'tag-generator/' + step + '/description',
+    ]),
+    ['/behance-tag-generator', 'tag-generator/result/example'],
+    ['/behance-tag-generator', 'tag-generator/copy_request/manual'],
     ['/help', 'reload'],
     ['/', 'navigate'],
     ['/demo', 'demo'],

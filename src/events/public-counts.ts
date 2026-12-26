@@ -11,6 +11,21 @@ import {
   TAG_GENERATOR_PATH,
 } from './tag-generator';
 
+// These anonymous steps have no counterpart in the legacy visitor funnel.
+const pickerSteps = new Set([
+  'started',
+  'submit',
+  'empty',
+  'link',
+  'unmatched',
+  'failed',
+  'result',
+  'quick',
+  'blank',
+  'copy_request',
+  'copy_failed',
+]);
+
 const sources = new Set<string>([
   ...ENTRY_SOURCES,
   'telegram',
@@ -52,8 +67,9 @@ function valid(path: string, source: string, metric: string) {
     case 'tag-generator':
       return (
         path === TAG_GENERATOR_PATH &&
-        isTagGeneratorAction(action) &&
-        (mode === undefined || isTagGeneratorMode(mode))
+        ((isTagGeneratorAction(action) &&
+          (mode === undefined || isTagGeneratorMode(mode))) ||
+          (pickerSteps.has(action) && isTagGeneratorMode(mode)))
       );
     case 'case-tool':
       return (
