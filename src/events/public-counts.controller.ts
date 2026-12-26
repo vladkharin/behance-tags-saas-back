@@ -29,6 +29,12 @@ export class PublicCountsController {
     if (
       headers.origin !== 'https://beranked.domcraft.digital' ||
       headers.authorization ||
+      /prefetch|prerender/i.test(
+        [headers.purpose, headers['sec-purpose'], headers['x-purpose']].join(
+          ' ',
+        ),
+      ) ||
+      /preview|substackbot|linkexpander/i.test(headers['user-agent'] ?? '') ||
       headers['x-beranked-qa'] ||
       (headers['sec-fetch-site'] &&
         headers['sec-fetch-site'] !== 'same-origin') ||

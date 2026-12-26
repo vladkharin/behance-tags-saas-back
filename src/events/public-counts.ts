@@ -1,3 +1,4 @@
+import { videoPlatform } from './video-source';
 import { BadRequestException } from '@nestjs/common';
 import type { PrismaService } from '../prisma/prisma.service';
 import { countedPages } from './countedPages';
@@ -46,11 +47,20 @@ export function dayKey(now: Date) {
   return new Date(now.getTime() + 5 * 3600000).toISOString().slice(0, 10);
 }
 
-// Each view increments exactly one bucket. Only entrances carry a source.
+// A tagged picker action carries the source of the current view only.
 function valid(path: string, source: string, metric: string) {
   if (!pages.has(path)) return false;
-  if (metric === 'entry') return sources.has(source);
-  if (source !== '-') return false;
+  const video = path === TAG_GENERATOR_PATH && videoPlatform(source);
+  if (metric === 'entry') return !!video || sources.has(source);
+  if (
+    source !== '-' &&
+    !(
+      video &&
+      metric.startsWith('tag-generator/') &&
+      metric.split('/').length === 3
+    )
+  )
+    return false;
   if (metric === 'navigate' || metric === 'reload') return true;
   if (metric === 'demo') return path === '/demo';
   const [tool, action, mode, ...extra] = metric.split('/');
@@ -127,8 +137,26 @@ export async function publicReport(db: PrismaService, now = new Date()) {
       { metric: 'asc' },
     ],
   });
+  // A second projection of the same counters, never additional views.
+  // Legacy consumers require '-' on actions and one row per daily bucket.
+  const totals = new Map<string, (typeof rows)[number]>();
+  const videoRows: typeof rows = [];
+  for (const r of rows) {
+    const site = videoPlatform(r.source);
+    if (site) videoRows.push(r);
+    const source = site ? (r.metric === 'entry' ? site : '-') : r.source;
+    const key = [r.day.toISOString(), r.path, source, r.metric].join('|');
+    const prior = totals.get(key);
+    if (prior) prior.count += r.count;
+    else totals.set(key, { ...r, source });
+  }
+  const format = (r: (typeof rows)[number]) => ({
+    ...r,
+    day: r.day.toISOString().slice(0, 10),
+  });
   return {
     today,
-    rows: rows.map((r) => ({ ...r, day: r.day.toISOString().slice(0, 10) })),
+    rows: Array.from(totals.values(), format),
+    videoRows: videoRows.map(format),
   };
 }

@@ -125,6 +125,7 @@ describe('daily public counters', () => {
     const db = { publicDailyCount: { findMany } } as unknown as PrismaService;
     expect(await publicReport(db, new Date('2026-12-31T19:00:00Z'))).toEqual({
       today: '2027-01-01',
+      videoRows: [],
       rows: [{ ...base, day: '2026-12-30', count: 3 }],
     });
     expect(findMany).toHaveBeenCalledWith(
@@ -134,5 +135,81 @@ describe('daily public counters', () => {
         },
       }),
     );
+  });
+});
+
+describe('video attribution', () => {
+  const path = '/behance-tag-generator';
+  const source = 'video/substack/bakery26-en';
+  const result = 'tag-generator/result/description';
+  it.each([
+    source,
+    'video/x/bakery26-ru',
+    'video/youtube/profile',
+    'video/dsgners/bakery26',
+    'video/rutube/ref',
+  ])('accepts %s', (key) => {
+    for (const metric of [
+      'entry',
+      result,
+      'tag-generator/copy/example',
+      'tag-generator/copy_request/manual',
+    ]) {
+      expect(bucket({ path, source: key, metric }).source).toBe(key);
+    }
+  });
+  it.each([
+    { path: '/help' },
+    { metric: 'reload' },
+    { metric: 'tag-generator/copy' },
+    { metric: 'tag-generator/result/private' },
+    { source: 'video/substack/profile' },
+    { source: 'video/test/bakery26-en' },
+    { source: source + '/' },
+    { source: 'video/x/private' },
+    { text: 'test' },
+  ])('rejects invalid pair %#', (extra) => {
+    expect(() => bucket({ path, source, metric: 'entry', ...extra })).toThrow(
+      BadRequestException,
+    );
+  });
+  it('projects the same counts once and merges old and new action rows', async () => {
+    const now = new Date('2026-12-26T14:00:00Z');
+    const rows = [
+      ['entry', source],
+      ['entry', 'video/substack/bakery26-ru'],
+      [result, source],
+      [result, '-'],
+    ].map(([metric, key]) => ({
+      day: now,
+      path,
+      metric,
+      source: key,
+      count: 1,
+    }));
+    const data = await publicReport(
+      {
+        publicDailyCount: { findMany: jest.fn().mockResolvedValue(rows) },
+      } as unknown as PrismaService,
+      now,
+    );
+    expect(data.rows.map((r) => [r.metric, r.source, r.count])).toEqual([
+      ['entry', 'substack', 2],
+      [result, '-', 2],
+    ]);
+    expect(data.videoRows.map((r) => r.count)).toEqual([1, 1, 1]);
+  });
+  it.each([
+    { 'sec-purpose': 'prefetch;prerender' },
+    { 'user-agent': 'Mozilla/5.0 LinkPreview' },
+  ])('ignores previews %#', async (extra) => {
+    const write = jest.fn();
+    await new PublicCountsController({
+      $executeRaw: write,
+    } as unknown as PrismaService).count(
+      { path, source, metric: 'entry' },
+      { ...browser, ...extra },
+    );
+    expect(write).not.toHaveBeenCalled();
   });
 });
