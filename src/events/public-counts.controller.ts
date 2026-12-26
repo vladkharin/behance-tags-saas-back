@@ -41,7 +41,10 @@ export class PublicCountsController {
       classifyTraffic(headers['user-agent']) !== 'browser'
     )
       return;
-    await increment(this.db, body);
+    const signal = headers['x-beranked-interaction'];
+    if (signal !== undefined && signal !== '1') return;
+    // Unmarked clients can only contribute to the old, isolated series.
+    await increment(this.db, body, new Date(), signal === '1');
   }
 
   @Get('admin/public-counts')
