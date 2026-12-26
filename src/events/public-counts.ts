@@ -112,15 +112,22 @@ export function bucket(body: unknown) {
   return { path, source, metric };
 }
 
+// Stored separately even on the cutover day. A marked request indicates
+// a client-side interaction, never proof of a unique person.
+const activePrefix = 'i/';
+
 export async function increment(
   db: PrismaService,
   body: unknown,
   now = new Date(),
+  interacted = false,
 ) {
   const { path, source, metric } = bucket(body);
   const day = dayKey(now);
+  const stored = interacted ? activePrefix + metric : metric;
+  if (stored.length > 72) throw new BadRequestException();
   await db.$executeRaw`INSERT INTO "PublicDailyCount" ("day","path","source","metric","count")
-    VALUES (${day}::date,${path},${source},${metric},1)
+    VALUES (${day}::date,${path},${source},${stored},1)
     ON CONFLICT ("day","path","source","metric") DO UPDATE SET "count" = "PublicDailyCount"."count" + 1`;
 }
 
@@ -137,26 +144,37 @@ export async function publicReport(db: PrismaService, now = new Date()) {
       { metric: 'asc' },
     ],
   });
-  // A second projection of the same counters, never additional views.
-  // Legacy consumers require '-' on actions and one row per daily bucket.
-  const totals = new Map<string, (typeof rows)[number]>();
-  const videoRows: typeof rows = [];
-  for (const r of rows) {
-    const site = videoPlatform(r.source);
-    if (site) videoRows.push(r);
-    const source = site ? (r.metric === 'entry' ? site : '-') : r.source;
-    const key = [r.day.toISOString(), r.path, source, r.metric].join('|');
-    const prior = totals.get(key);
-    if (prior) prior.count += r.count;
-    else totals.set(key, { ...r, source });
+  const active: typeof rows = [];
+  const archive: typeof rows = [];
+  for (const row of rows) {
+    if (row.metric.startsWith(activePrefix)) {
+      active.push({ ...row, metric: row.metric.slice(activePrefix.length) });
+    } else archive.push(row);
   }
-  const format = (r: (typeof rows)[number]) => ({
-    ...r,
-    day: r.day.toISOString().slice(0, 10),
-  });
-  return {
-    today,
-    rows: Array.from(totals.values(), format),
-    videoRows: videoRows.map(format),
-  };
+  return { ...project(active), archive: project(archive) };
+
+  function project(rows: typeof active) {
+    // A second projection of the same counters, never additional views.
+    // Legacy consumers require '-' on actions and one row per daily bucket.
+    const totals = new Map<string, (typeof rows)[number]>();
+    const videoRows: typeof rows = [];
+    for (const r of rows) {
+      const site = videoPlatform(r.source);
+      if (site) videoRows.push(r);
+      const source = site ? (r.metric === 'entry' ? site : '-') : r.source;
+      const key = [r.day.toISOString(), r.path, source, r.metric].join('|');
+      const prior = totals.get(key);
+      if (prior) prior.count += r.count;
+      else totals.set(key, { ...r, source });
+    }
+    const format = (r: (typeof rows)[number]) => ({
+      ...r,
+      day: r.day.toISOString().slice(0, 10),
+    });
+    return {
+      today,
+      rows: Array.from(totals.values(), format),
+      videoRows: videoRows.map(format),
+    };
+  }
 }

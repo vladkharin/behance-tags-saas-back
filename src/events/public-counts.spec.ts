@@ -126,7 +126,12 @@ describe('daily public counters', () => {
     expect(await publicReport(db, new Date('2026-12-31T19:00:00Z'))).toEqual({
       today: '2027-01-01',
       videoRows: [],
-      rows: [{ ...base, day: '2026-12-30', count: 3 }],
+      rows: [],
+      archive: {
+        today: '2027-01-01',
+        videoRows: [],
+        rows: [{ ...base, day: '2026-12-30', count: 3 }],
+      },
     });
     expect(findMany).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -183,7 +188,7 @@ describe('video attribution', () => {
     ].map(([metric, key]) => ({
       day: now,
       path,
-      metric,
+      metric: 'i/' + metric,
       source: key,
       count: 1,
     }));
@@ -211,5 +216,70 @@ describe('video attribution', () => {
       { ...browser, ...extra },
     );
     expect(write).not.toHaveBeenCalled();
+  });
+});
+
+describe('interaction-only reports', () => {
+  it('isolates old YouTube openings and legacy actions on the very same day', async () => {
+    const now = new Date('2026-12-26T17:55:32Z');
+    const page = {
+      day: now,
+      path: '/behance-tag-generator',
+      source: 'video/youtube/bakery26-ru',
+      metric: 'entry',
+      count: 2,
+    };
+    const data = [
+      page,
+      { ...page, source: 'video/youtube/bakery26-en' },
+      {
+        ...page,
+        source: '-',
+        metric: 'tag-generator/result/description',
+        count: 1,
+      },
+      { ...page, metric: 'i/entry', count: 1 },
+      { ...page, metric: 'i/tag-generator/copy/description', count: 1 },
+    ];
+    const report = await publicReport(
+      {
+        publicDailyCount: { findMany: jest.fn().mockResolvedValue(data) },
+      } as unknown as PrismaService,
+      now,
+    );
+    expect(report.rows.map((r) => [r.metric, r.source, r.count])).toEqual([
+      ['entry', 'youtube', 1],
+      ['tag-generator/copy/description', '-', 1],
+    ]);
+    expect(report.videoRows.map((r) => r.count)).toEqual([1, 1]);
+    expect(report.archive.rows.find((r) => r.metric === 'entry')?.count).toBe(
+      4,
+    );
+    expect(report.archive.videoRows.map((r) => r.count)).toEqual([2, 2]);
+  });
+  it('marks only the interaction protocol and still blocks previews, probes, invalid payloads and QA', async () => {
+    const write = jest.fn();
+    const ctl = new PublicCountsController({
+      $executeRaw: write,
+    } as unknown as PrismaService);
+    const active = { ...browser, 'x-beranked-interaction': '1' };
+    for (const extra of [
+      { 'x-beranked-qa': '1' },
+      { purpose: 'prefetch' },
+      { 'user-agent': 'Mozilla/5.0 LinkPreview' },
+      { 'x-beranked-interaction': '0' },
+      { 'user-agent': 'Mozilla/5.0 Googlebot/2.1' },
+    ])
+      await ctl.count(base, { ...active, ...extra });
+    await expect(
+      ctl.count({ ...base, metric: 'i/entry' }, browser),
+    ).rejects.toThrow(BadRequestException);
+    expect(write).not.toHaveBeenCalled();
+    await ctl.count(base, browser);
+    await ctl.count(base, active);
+    expect(write.mock.calls.map((args: unknown[]) => args[4])).toEqual([
+      'entry',
+      'i/entry',
+    ]);
   });
 });
