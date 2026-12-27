@@ -16,6 +16,9 @@ jobs:
       - name: 📥 Checkout Repository
         uses: actions/checkout@v4
 
+      - name: Check scanner runtime and PID monitoring
+        run: python3 deploy/test_scanner_runtime.py
+
       - name: 🟢 Setup Node.js 24.x
         uses: actions/setup-node@v4
         with:
