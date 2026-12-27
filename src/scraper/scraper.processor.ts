@@ -1,6 +1,7 @@
 import type { ConfirmedImport } from './import-quotes';
 import type { PartialScan } from './scan-policy';
 import { Processor, WorkerHost } from '@nestjs/bullmq';
+import { scannerLimiter } from './behance-pause';
 import { Job } from 'bullmq';
 import { Logger } from '@nestjs/common';
 import { ScraperService } from './scraper.service';
@@ -32,7 +33,7 @@ export type ScraperJobData =
   | { owner: string; id: string }
   | { projectId: string; confirmed: ConfirmedImport };
 
-@Processor('scraper-queue')
+@Processor('scraper-queue', { concurrency: 1, limiter: scannerLimiter })
 export class ScraperProcessor extends WorkerHost {
   private readonly logger = new Logger(ScraperProcessor.name);
 

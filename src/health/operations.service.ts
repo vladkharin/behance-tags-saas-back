@@ -61,6 +61,7 @@ export class OperationsService {
       stuckProjects,
       lastMail,
       scanFailures,
+      limiterTtl,
     ] = await Promise.all([
       this.readiness(),
       this.prisma.productEvent.count({
@@ -89,6 +90,7 @@ export class OperationsService {
       this.prisma.productEvent.count({
         where: { name: 'SCAN_FAILED', createdAt: { gte: since } },
       }),
+      bounded(this.queue.getRateLimitTtl(1)),
     ]);
     return {
       ...readiness,
@@ -100,6 +102,7 @@ export class OperationsService {
         note: 'Принято провайдером; получение во входящих проверяется отдельно',
       },
       scanner: {
+        nextStartDelayMs: Math.max(0, limiterTtl),
         technicalFailures24h: scanFailures,
         failedProjects24h: failedProjects,
         stuckProjects,

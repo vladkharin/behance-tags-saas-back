@@ -75,6 +75,7 @@ export function providerUserError(error: unknown, fallback: string): string {
 export type BehanceTransportResult = {
   status: number | null;
   failure?: 'HTTP_ERROR' | 'NETWORK_ERROR' | 'INVALID_JSON';
+  retryAfterMs?: number;
   payload?: unknown;
 };
 
@@ -97,7 +98,30 @@ export async function requestBehanceGraphql(input: {
       signal: AbortSignal.timeout(20000),
     });
     // Do not parse denial/challenge/error bodies, and never return their contents.
-    if (!response.ok) return { status: response.status, failure: 'HTTP_ERROR' };
+    if (!response.ok) {
+      const result: BehanceTransportResult = {
+        status: response.status,
+        failure: 'HTTP_ERROR',
+      };
+      if (response.status === 403 || response.status === 429) {
+        try {
+          // Runs inside Chromium. Only pass a normalized duration to Node.
+          const text = response.headers.get('retry-after')?.trim() ?? '';
+          if (text && text.length <= 64) {
+            const time = Date.parse(text);
+            const ms = /^\d+$/.test(text)
+              ? Number(text) * 1000
+              : Number.isFinite(time) && new Date(time).toUTCString() === text
+                ? time - Date.now()
+                : 0;
+            if (Number.isSafeInteger(ms) && ms > 0) result.retryAfterMs = ms;
+          }
+        } catch {
+          /* Missing headers must not mask a denial. */
+        }
+      }
+      return result;
+    }
     try {
       return { status: response.status, payload: await response.json() };
     } catch {

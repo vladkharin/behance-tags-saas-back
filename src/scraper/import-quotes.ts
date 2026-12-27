@@ -150,6 +150,12 @@ export class ImportQuotes {
       custom: normalizeTags(tags ?? []),
     };
     await context(this.db, owner, input);
+    const remaining = await this.queue.getRateLimitTtl(1);
+    if (remaining > 30_000) {
+      throw new ConflictException(
+        `Сканер на паузе. Повторите через ${Math.ceil(remaining / 1000)} с. Проверки не списаны.`,
+      );
+    }
     const id = randomUUID();
     const redis = await this.queue.getBackend().client;
     await redis.set(key(owner, id), JSON.stringify(input), { EX: 180 });
@@ -162,7 +168,9 @@ export class ImportQuotes {
     return { id };
   }
   private async read(owner: string, id: string) {
-    const raw = await (await this.queue.getBackend().client).get(key(owner, id));
+    const raw = await (
+      await this.queue.getBackend().client
+    ).get(key(owner, id));
     if (!raw) expired();
     const data = JSON.parse(raw) as Stored;
     if (data.state === 'ready' && data.expiresAt <= Date.now()) expired();
