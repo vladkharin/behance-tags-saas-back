@@ -26,6 +26,8 @@ services:
       context: .
       dockerfile: Dockerfile
     container_name: behance_api
+    # Reap orphaned Chromium and crashpad children between scans.
+    init: true
     restart: always
     ports:
       - "127.0.0.1:3000:3000"
