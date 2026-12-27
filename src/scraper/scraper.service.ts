@@ -1,3 +1,5 @@
+import { pauseMs, retryAfterMs, scannerPause } from './behance-pause';
+import type { BehanceStage } from './behance-response';
 import { ImportQuotes, sameTags, type ConfirmedImport } from './import-quotes';
 import { failureSource, retryDelayMs, validateSubset, type PartialScan } from './scan-policy';
 import { Optional } from '@nestjs/common';
@@ -300,6 +302,55 @@ export class ScraperService implements OnApplicationBootstrap {
     }
   }
 
+  private async noteDenial(
+    stage: BehanceStage,
+    status: number | null,
+    retry: number | null,
+  ) {
+    if (status !== 403 && status !== 429) return;
+    const duration = pauseMs(stage, status, retry);
+    const info = {
+      event: 'behance_access_pause',
+      stage,
+      status,
+      retryAfterMs: retry,
+      duration,
+    };
+    if (!this.scraperQueue) {
+      // The isolated launcher reads this fixed record without Redis credentials.
+      console.error(JSON.stringify(info));
+      return;
+    }
+    try {
+      const applied = duration
+        ? await scannerPause(this.scraperQueue, duration)
+        : 0;
+      const message = JSON.stringify({ ...info, applied });
+      if (applied >= 1_200_000) this.logger.error(message);
+      else this.logger.warn(message);
+    } catch {
+      // A failed Redis write must not turn a terminal HTTP denial into a retry.
+      this.logger.error(JSON.stringify({ ...info, pauseWriteFailed: true }));
+    }
+  }
+
+  private async navigationDenied(
+    stage: BehanceStage,
+    status: number | null,
+    response: Awaited<ReturnType<Page['goto']>>,
+  ) {
+    let retry: number | null = null;
+    if (status === 403 || status === 429) {
+      try {
+        retry = retryAfterMs(response?.headers()['retry-after']);
+      } catch {
+        /* Retain the original HTTP failure. */
+      }
+      await this.noteDenial(stage, status, retry);
+    }
+    return httpFailure(stage, status);
+  }
+
   private async openSearchPage(page: Page) {
     let response: Awaited<ReturnType<Page['goto']>>;
     const diagnostic = observeNavigationFailure(
@@ -321,7 +372,7 @@ export class ScraperService implements OnApplicationBootstrap {
     if (!response?.ok()) {
       const status = response?.status() ?? null;
       diagnostic.httpFailure(response, status);
-      throw httpFailure('session', status);
+      throw await this.navigationDenied('session', status, response);
     }
   }
 
@@ -373,7 +424,7 @@ export class ScraperService implements OnApplicationBootstrap {
     const status = response?.status() ?? null;
     if (!response?.ok()) {
       diagnostic.httpFailure(response, status);
-      throw httpFailure('metadata', status);
+      throw await this.navigationDenied('metadata', status, response);
     }
     try {
       await page.waitForSelector('[class*="ProjectInfo-sideBar-"] ul.js-project-tags[class*="ProjectInfo-projectTags-"]', { timeout: 10000 });
@@ -385,7 +436,19 @@ export class ScraperService implements OnApplicationBootstrap {
     }
   }
 
-  private async searchProjectIds(page: Page, tagName: string, bcp: string): Promise<string[]> {
+  private readonly lastSearch = new WeakMap<Page, number>();
+
+  private async searchProjectIds(
+    page: Page,
+    tagName: string,
+    bcp: string,
+  ): Promise<string[]> {
+    const previous = this.lastSearch.get(page);
+    if (previous !== undefined) {
+      const wait = previous + 1500 - Date.now();
+      if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+    }
+    this.lastSearch.set(page, Date.now());
     const query = `query Search($query: query) { search(query: $query, type: PROJECT, first: 100) { nodes { ... on Project { id } } } }`;
     let response: Awaited<ReturnType<typeof requestBehanceGraphql>>;
     try {
@@ -395,6 +458,11 @@ export class ScraperService implements OnApplicationBootstrap {
     } catch {
       throw new BehanceProviderError('search', null, 'NETWORK_ERROR');
     }
+    await this.noteDenial(
+      'search',
+      response.status,
+      response.retryAfterMs ?? null,
+    );
     return parseSearchProjectIds(response);
   }
 

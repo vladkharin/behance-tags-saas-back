@@ -12,6 +12,12 @@ jobs:
     name: 🛠️ Build & Type Check
     runs-on: ubuntu-latest
 
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+
     steps:
       - name: 📥 Checkout Repository
         uses: actions/checkout@v4
@@ -42,6 +48,9 @@ jobs:
 
       - name: 🏗️ Build Backend
         run: npm run build
+
+      - name: Verify scanner cooldown on disposable Redis
+        run: node deploy/test-scanner-pause.cjs
 
   deploy-to-server:
     name: 🚀 Deploy to VPS (Docker)

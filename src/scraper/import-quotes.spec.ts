@@ -8,10 +8,11 @@ import { ScraperProcessor } from './scraper.processor';
 import type { ScraperService } from './scraper.service';
 const url = 'https://www.behance.net/gallery/123/test';
 const owner = 'first';
-function fixture() {
+function fixture(pause = 0) {
   const cache = new Map<string, string>();
   const add = jest.fn();
   const queue = {
+    getRateLimitTtl: jest.fn().mockResolvedValue(pause),
     add,
     getBackend: () => ({
       client: {
@@ -57,6 +58,11 @@ function fixture() {
 }
 describe('Exact import authorization', () => {
   afterEach(() => jest.useRealTimers());
+  it('does not enqueue a short-lived preview during a long pause', async () => {
+    const { start, add } = fixture(300001);
+    await expect(start()).rejects.toThrow('301 с.');
+    expect(add).not.toHaveBeenCalled();
+  });
   it('can turn off repeat charges during a new import', async () => {
     const { quotes, start, db } = fixture();
     const id = await start();

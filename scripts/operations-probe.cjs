@@ -11,7 +11,7 @@ queue.on('error', () => {});
 (async () => {
   const operations = await bounded(new OperationsService(prisma, queue).details(), 8000);
   const recentFailures = await bounded(prisma.productEvent.findMany({where: {name: {in: ['MAIL_FAILED', 'SCAN_FAILED']}, createdAt: {gte: new Date(Date.now() - 24 * 3600000)}}, orderBy: {createdAt: 'desc'}, take: 20, select: {id: true, name: true, createdAt: true}}), 4000);
-  const failed = operations.status !== 'ok' || operations.scanner.stuckProjects > 0 || recentFailures.length > 0;
+  const failed = operations.status !== 'ok' || operations.scanner.nextStartDelayMs >= 1200000 || operations.scanner.stuckProjects > 0 || recentFailures.length > 0;
   console.log(JSON.stringify({passed: !failed, ...operations, recentFailures}));
   if (failed) process.exitCode = 1;
 })().catch(() => { console.log(JSON.stringify({passed: false, error: 'Operational probe failed or timed out'})); process.exitCode = 2; })

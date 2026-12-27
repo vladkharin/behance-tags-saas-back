@@ -81,7 +81,7 @@ async function attempt(metadataControl) {
   const service = new ScraperService(
     unavailable,
     new ConfigService(),
-    unavailable,
+    undefined,
   );
   let instance;
   try {
@@ -109,6 +109,20 @@ async function attempt(metadataControl) {
       });
     }
     resources();
+    const project = await service.fetchProjectStats(
+      instance.page,
+      metadataControl.id,
+      undefined,
+      metadataControl.url,
+    );
+    if (
+      String(project.id) !== metadataControl.id ||
+      !project.name ||
+      !Array.isArray(project.tags)
+    ) {
+      throw new Error('Positive-control metadata is incomplete');
+    }
+    phase('metadata-loaded');
     await service.openSearchPage(instance.page);
     phase('public-search-loaded');
     await new Promise((resolve) => setTimeout(resolve, 3000));
@@ -137,31 +151,6 @@ async function attempt(metadataControl) {
     if (!ids.length)
       throw new Error('Positive-control search returned no projects');
     phase('search-results-loaded');
-    const controlId = ids[0];
-    const repeatedIds = await service.searchProjectIds(
-      instance.page,
-      'branding',
-      token,
-    );
-    const rank = repeatedIds.indexOf(controlId) + 1;
-    if (rank < 1 || rank > 100)
-      throw new Error(
-        'Positive-control project was not found on a repeated search',
-      );
-    phase('repeated-search-loaded');
-    const project = await service.fetchProjectStats(
-      instance.page,
-      metadataControl.id,
-      undefined,
-      metadataControl.url,
-    );
-    if (
-      String(project.id) !== metadataControl.id ||
-      !project.name ||
-      !Array.isArray(project.tags)
-    ) {
-      throw new Error('Positive-control metadata is incomplete');
-    }
     assertNoOom(resources());
     console.log(
       JSON.stringify({
@@ -170,8 +159,7 @@ async function attempt(metadataControl) {
         evaluationMode: 'production-scanner-helpers',
         query: 'branding',
         searchResults: ids.length,
-        repeatedSearchResults: repeatedIds.length,
-        positiveControlRank: rank,
+        uniqueResults: new Set(ids).size,
         projectIdentityMatches: String(project.id) === metadataControl.id,
         metadataProjectId: metadataControl.id,
         metadataSource: 'public-gallery',
@@ -199,15 +187,7 @@ const watchdog = setTimeout(() => {
 }, 120000);
 async function main() {
   const metadataControl = metadataTarget();
-  for (let count = 1; count <= 3; count++) {
-    try {
-      await attempt(metadataControl);
-      return;
-    } catch (error) {
-      console.error(JSON.stringify({ attempt: count, reason: error.message }));
-      if (error.terminal || count === 3) throw error;
-    }
-  }
+  await attempt(metadataControl);
 }
 main()
   .catch((error) => {
